@@ -1,12 +1,12 @@
 # AI Server
 
-MQTT Brokerから最大100点のセンサーバッチを受信し、既存のJSON検証・UTC時刻変換・Topic照合へ接続しています。
-現在の終点は検証済みバッチの受理件数とログ記録です。Device API設定時は利用可否も確認します。
-Buffer、モデル推論、結果Publishへの受信経路は未接続です。
+MQTT Brokerから最大100点のセンサーバッチを受信し、JSON検証・UTC時刻変換・Topic照合、
+Device利用可否の確認、連続Window生成、Scaler変換、CPU推論、結果Publishまで接続しています。
+Device APIを設定しない場合は入力検証と推論だけを行います。
 
 学習済み重み・Scalerは `artifacts/sisfall_model/` から起動時に一度ロードします。
 `processing/preprocessing.py` に標準化、`processing/inference.py` にCPU推論を実装済みです。
-連続Window生成・結果配信との接続と、既知入出力による互換性確認は未完了です。
+既知入出力による互換性確認と、IoT実機との単位・軸の最終合意は未完了です。
 [モデル受領状況・manifest・再現手順](artifacts/README.md)を参照してください。
 
 Device APIの実装契約・キャッシュ状態表・応答例は
@@ -57,7 +57,10 @@ main.py → core/lifespan.py が依存関係を組み立てる
       → integrations/sensor_json.py: decode_batch()
       → application/sensor_input.py: accept()
       → integrations/device.py: Cache / HTTPS照会（設定時のみ）
-      → InputPipeline._accept_batch(): 世代の再確認・受理件数・ログ
+      → processing/buffer.py: Device別100点WindowをStep境界で生成
+      → processing/inference.py: 標準化・CPU推論・閾値0.5判定
+      → processing/result.py: event_id・UTC時刻・結果JSONを生成
+      → integrations/mqtt_client.py: fall/{device_code}/events と ai/server/logs へPublish
 ```
 
 | モジュール | 責務 |
@@ -65,15 +68,19 @@ main.py → core/lifespan.py が依存関係を組み立てる
 | `main.py` | HTTP healthのみ。センサー用HTTP POSTは設けない |
 | `core/config.py` | 環境設定の読込・検証 |
 | `core/lifespan.py` | 全体の組立て、起動と停止の所有 |
-| `integrations/mqtt_client.py` | Paho接続・購読・再接続と既存受信アダプター |
+| `integrations/mqtt_client.py` | Paho接続・購読・再接続、結果/ログPublish |
 | `integrations/sensor_json.py` | 外部JSONの検証と内部型への変換 |
 | `application/sensor_input.py` | Topicとcodeの照合、注入したconsumeの呼出し |
 | `domain/sensor.py` | 不変のSensorBatch / SensorSample |
-| `processing/pipeline.py` | 単一Worker、Queue掃除、今回の受理終点 |
+| `processing/buffer.py` | Device別Buffer、連続性検査、100点Window生成 |
+| `processing/preprocessing.py` | 学習済みScalerによる標準化とNCL Tensor変換 |
+| `processing/inference.py` | CPU推論、sigmoid、閾値0.5判定 |
+| `processing/result.py` | 結果イベントと送信JSONの生成 |
+| `processing/pipeline.py` | 単一Worker、Queue掃除、推論・結果送信の組立て |
 
 依存は外部アダプターからapplication/domainへ向けます。domainはPahoやFastAPIに依存しません。
-`processing/pipeline.py` は今回の受信処理を組み立てる側で、既存配置を維持しています。
-データ型は `domain/sensor.py` から直接importします。未使用の再公開用 `core/schemas.py` は削除しました。その他のprocessingモジュールは今後の実装です。
+`processing/pipeline.py` は受信・Buffer・推論・送信を組み立てる側です。
+データ型は `domain/sensor.py` から直接importします。未使用の再公開用 `core/schemas.py` は削除しました。
 
 ## 接続と障害時の動作
 
@@ -86,7 +93,14 @@ main.py → core/lifespan.py が依存関係を組み立てる
 - 切断・満杯時に全体の連続性欠落を通知する。再購読前には旧Queueと通知を消し込み、新着を保護する。
   満杯時の掃除は保守的な全Queue破棄。不正JSON・サイズ超過・Retain等は当該入力だけを拒否する。
 - 接続世代をdecode前と受理直前に照合し、処理中の切断にも対応する。
-- 現在Bufferは未実装。将来追加する場合は世代変更・満杯時の全Buffer reset、入力不良時の対象DeviceのみのresetをWorkerへ追加する。
+- BufferはDevice別に保持し、順序の逆行・重複・設定された時系列断絶で対象Deviceだけをresetする。
+  切断・Queue満杯時は全Bufferをresetする。復帰後は新規100点からWindowを作る。
+- 各Windowの推論結果は `fall/{device_code}/events` へQoS1・Retainなしで送る。
+  `fall` と `normal` の両方を送り、`event_id`、UTCの `detected_at`、`score` を含める。
+  `publish()`の受付成功だけを確認し、PUBACK待ちやアプリ側の無条件再送はしない。
+- 推論の運用ログは `ai/server/logs` へQoS0・Retainなしでbest effort送信する。
+  誤検知の調査用に、Windowごとの `result`・`score`・`duration_ms` を含める。
+  生の100点Window、認証情報、例外文字列はログへ出さない。
 - 満杯時の全破棄は暫定方針であり、1台のバーストが他端末にも影響する。
   端末間の連続性を共有する要件は現実装にはないため、端末単位の欠落通知・Buffer resetと、
   満杯時は新着だけを拒否する方式への見直しを検討する。公平性が必要なら端末別Queue・上限も検討する。
@@ -101,8 +115,8 @@ main.py → core/lifespan.py が依存関係を組み立てる
 | Endpoint | 200の条件 |
 |---|---|
 | `/health/live` | アプリ起動中かつ入力Workerが生存 |
-| `/health/input` | Broker接続・SUBACK成功・入力Worker生存。受理/拒否件数も返す |
-| `/health/ready` | 現在は常に503。理由は `inference_pipeline_not_connected`。モデル読込状態・version・互換性未確認も返す |
+| `/health/input` | Broker接続・SUBACK成功・入力Worker生存。受理/拒否件数、結果送信件数も返す |
+| `/health/ready` | 現在は常に503。理由は `model_compatibility_not_verified`。モデル読込状態・version・互換性未確認も返す |
 
 受信できることと、転倒推論できることを分けて表示します。
 `rejected_batches` はWorkerの拒否とQueue投入前の拒否の合計です。

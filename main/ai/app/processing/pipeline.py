@@ -1,17 +1,20 @@
-"""受信Queueを処理する単一Worker。入力検証とDevice利用可否を担当する。"""
+"""受信Queueを処理する単一Worker。入力検証、Window生成、推論、結果送信を担当する。"""
 
 import logging
 from datetime import UTC, datetime
 from queue import Empty
 from threading import Event, Thread
 from time import monotonic
+from uuid import uuid4
 
 from app.application.sensor_input import SensorInputService
 from app.core.config import Settings
 from app.domain.sensor import InvalidSensorBatch, SensorBatch
 from app.integrations.device import DeviceApiClient, DeviceManager
 from app.integrations.mqtt_client import MqttConnection, MqttSensorInput
-from app.processing.buffer import BufferCapacityError, BufferManager
+from app.processing.buffer import BufferCapacityError, BufferManager, SensorWindow
+from app.processing.inference import InferenceEngine
+from app.processing.result import create_result_event, format_utc
 
 logger = logging.getLogger(__name__)
 
@@ -20,12 +23,18 @@ WORKER_SHUTDOWN_RESERVE_SECONDS = 0.5
 
 
 class InputPipeline:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, inference: InferenceEngine) -> None:
         self.stop_requested = Event()
         self.accepted_batches = 0
         self.accepted_samples = 0
         self.rejected_batches = 0
-        # Bufferの状態もWorkerだけが変更する。推論・結果送信はAI-15以降で接続する。
+        self.published_results = 0
+        self.publish_failures = 0
+        self.inference_errors = 0
+        self.last_result_published_at: datetime | None = None
+        self.server_run_id = str(uuid4())
+        self.inference = inference
+        # Bufferの状態もWorkerだけが変更する。
         # 時刻境界は未合意のため、明示設定された場合だけ有効化する。
         self.buffer_manager = BufferManager(
             step=settings.window_step,
@@ -93,6 +102,14 @@ class InputPipeline:
                 "discarded_batches": sum(queue_discards.values()),
                 "queue_discards": queue_discards,
                 "queue_size": self.receiver.queue.qsize(),
+                "published_results": self.published_results,
+                "publish_failures": self.publish_failures,
+                "inference_errors": self.inference_errors,
+                "last_result_published_at": (
+                    format_utc(self.last_result_published_at)
+                    if self.last_result_published_at
+                    else None
+                ),
                 "device_api": self.device_api_state.copy(),
             }
 
@@ -152,11 +169,94 @@ class InputPipeline:
             self._ensure_current_batch(batch)
             self.accepted_batches += 1
             self.accepted_samples += len(batch.samples)
-        # 生成したWindowは次のAI-15で前処理・推論・送信へ接続する。
-        # この段階では受信成功と推論成功を混同しない。
-        for _window in windows:
-            logger.info("SENSOR_WINDOW_GENERATED samples=%d", len(_window.values))
+        for window in windows:
+            logger.info("SENSOR_WINDOW_GENERATED samples=%d", len(window.values))
+            self._process_window(window)
         logger.info("SENSOR_BATCH_ACCEPTED samples=%d", len(batch.samples))
+
+    def _process_window(self, window: SensorWindow) -> None:
+        """1つのWindowを推論し、結果と運用ログをMQTTへ送る。"""
+        started = monotonic()
+        try:
+            prediction = self.inference.predict(window.values)
+            event = create_result_event(
+                window,
+                result=prediction.result,
+                model_version=prediction.model_version,
+                score=prediction.p_fall,
+            )
+        except Exception as error:
+            # 不正WindowでWorker全体を止めない。結果をnormalとして送らない。
+            with self.connection.state_lock:
+                self.inference_errors += 1
+            logger.error("INFERENCE_ERROR reason=%s", type(error).__name__)
+            self._publish_log(
+                "ERROR",
+                "INFERENCE_ERROR",
+                device_code=window.device_code,
+                window_end=format_utc(window.ended_at),
+                error_code=type(error).__name__,
+            )
+            return
+
+        duration_ms = round((monotonic() - started) * 1000, 3)
+        if not self.connection.can_publish(window.generation):
+            # 切断・再接続を跨いだWindowは送らない。再接続後は100点から作り直す。
+            logger.warning("RESULT_DROPPED reason=connection_not_ready")
+            self._publish_log(
+                "WARNING",
+                "RESULT_DROPPED",
+                device_code=window.device_code,
+                window_end=format_utc(window.ended_at),
+                result=prediction.result,
+                error_code="connection_not_ready",
+            )
+            return
+        if not self.connection.publish_result(event.device_code, event.encode()):
+            with self.connection.state_lock:
+                self.publish_failures += 1
+            logger.error("PUBLISH_ERROR result=%s", prediction.result)
+            self._publish_log(
+                "ERROR",
+                "PUBLISH_ERROR",
+                device_code=window.device_code,
+                window_end=format_utc(window.ended_at),
+                result=prediction.result,
+                error_code="publish_rejected",
+            )
+            return
+
+        with self.connection.state_lock:
+            self.published_results += 1
+            self.last_result_published_at = datetime.now(UTC)
+        logger.info(
+            "INFERENCE_SUCCESS result=%s score=%.4f duration_ms=%.1f",
+            prediction.result,
+            prediction.p_fall,
+            duration_ms,
+        )
+        self._publish_log(
+            "INFO",
+            "INFERENCE_SUCCESS",
+            device_code=window.device_code,
+            window_end=format_utc(window.ended_at),
+            result=prediction.result,
+            score=prediction.p_fall,
+            duration_ms=duration_ms,
+            model_version=prediction.model_version,
+        )
+
+    def _publish_log(self, level: str, event: str, **fields: object) -> None:
+        """運用ログを別Topicへbest effortで送る。失敗しても結果送信を止めない。"""
+        record: dict[str, object] = {
+            "logged_at": format_utc(datetime.now(UTC)),
+            "level": level,
+            "event": event,
+            "message": event,
+            "server_run_id": self.server_run_id,
+        }
+        record.update(fields)
+        self.connection.publish_operation_log(record)
 
     def _ensure_current_batch(self, batch: SensorBatch) -> None:
         """呼出元がstate_lockを持つ。HTTP待機前後の受付条件を共通化する。"""
