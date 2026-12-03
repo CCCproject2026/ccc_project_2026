@@ -31,6 +31,9 @@ export type FallReceiver = {
 	completeAlert: (alertId: string) => void;
 };
 
+/** 表示中も機器の割当変更を反映する間隔 */
+export const DIRECTORY_REFRESH_MS = 30_000;
+
 export function useFallReceiver(
 	directory: readonly DeviceAssignmentEntry[],
 	onNewAlert?: (alert: UnhandledAlert) => void,
@@ -55,6 +58,24 @@ export function useFallReceiver(
 		onNewAlertRef.current = onNewAlert;
 		routerRef.current = router;
 	}, [directory, onNewAlert, router]);
+
+	// 割当の変更を、MQTT の再接続を待たずに反映する。
+	// 非表示のタブでは問い合わせず、再表示・フォーカス時にすぐ取り直す。
+	useEffect(() => {
+		function refreshIfVisible() {
+			if (document.visibilityState === "visible") {
+				routerRef.current.refresh();
+			}
+		}
+		const timer = setInterval(refreshIfVisible, DIRECTORY_REFRESH_MS);
+		document.addEventListener("visibilitychange", refreshIfVisible);
+		window.addEventListener("focus", refreshIfVisible);
+		return () => {
+			clearInterval(timer);
+			document.removeEventListener("visibilitychange", refreshIfVisible);
+			window.removeEventListener("focus", refreshIfVisible);
+		};
+	}, []);
 
 	// タブ1つにつき接続は1本。画面を閉じたら切る
 	useEffect(() => {

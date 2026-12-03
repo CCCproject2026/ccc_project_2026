@@ -126,12 +126,27 @@ export function receiveEvent(
 	// R6: detected_at の時点で有効な割当を探す。見つからなくても fall は捨てない
 	const elder = findElder(directory, event.deviceCode, event.detectedAt);
 
-	// R7: 同じ機器の「未対応」アラートがあれば、件数と検知時刻をまとめる
-	// 対応開始後に届いた fall は、別のアラートにする（Web基本設計「アラートと対応操作」）
-	const index = next.alerts.findIndex(
-		(alert) =>
-			alert.deviceCode === event.deviceCode && alert.status === "unhandled",
+	// R7: 同じ機器・同じ利用者の「未対応」アラートがあれば、件数と検知時刻をまとめる。
+	// 対応開始後に届いた fall は、別のアラートにする（Web基本設計「アラートと対応操作」）。
+	// 機器が別の利用者へ再割当された場合は、前の利用者のアラートへ混ぜない。
+	// 誤った利用者への表示と、アラームの鳴らし忘れを防ぐ。
+	const elderId = elder?.id ?? null;
+	const unhandledForDevice = next.alerts
+		.map((alert, index) => ({ alert, index }))
+		.filter(
+			({ alert }) =>
+				alert.deviceCode === event.deviceCode && alert.status === "unhandled",
+		);
+	const sameElder = unhandledForDevice.find(
+		({ alert }) => (alert.elder?.id ?? null) === elderId,
 	);
+	// 未割当のアラートは、後から利用者が分かった同じ機器の結果で補完する。
+	// すでに同じ利用者のアラートがある場合は、そちらへまとめる（sameElder）。
+	const unassigned =
+		elderId === null
+			? undefined
+			: unhandledForDevice.find(({ alert }) => alert.elder === null);
+	const index = (sameElder ?? unassigned)?.index ?? -1;
 	if (index !== -1) {
 		const existing = next.alerts[index];
 		// 「遅れて届いた」アラートに、今起きた新しい fall が来たら合図を出す。
