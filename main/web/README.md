@@ -26,6 +26,60 @@ pnpm prisma:push
 pnpm prisma:seed
 ```
 
+## Docker Compose (local)
+
+From the repository root, start the full local stack (Web, MQTT broker, AI server, PostgreSQL):
+
+```bash
+cp main/.env.db.example main/.env.db
+cp main/ai/.env.docker.example main/ai/.env.docker
+cp main/web/.env.docker.example main/web/.env.docker
+# edit main/web/.env.docker: Clerk keys, STAFF_TOKEN_SECRET, DEVICE_API_TOKEN
+
+docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
+```
+
+Open `http://localhost:3000`. The browser connects directly to the broker over
+WebSocket and subscribes to `fall/+/events`; the AI server publishes results there.
+
+Why the override is needed: the Web image runs with `NODE_ENV=production`, and the
+committed production guard requires `wss://` plus a username/password. The bundled
+development broker is plain `ws://` with anonymous access, so
+`docker-compose.local.yml` explicitly sets:
+
+```env
+MQTT_BROWSER_WS_URL=ws://localhost:9001
+MQTT_BROWSER_ALLOW_INSECURE=true
+MQTT_BROWSER_USERNAME=
+MQTT_BROWSER_PASSWORD=
+```
+
+`MQTT_BROWSER_ALLOW_INSECURE` only has an effect when it is exactly `true`.
+Never enable it in production, and do not load `docker-compose.local.yml` there.
+
+For production, use an authenticated, read-only broker account and `wss://`:
+
+```env
+MQTT_BROWSER_WS_URL=wss://mqtt.example.com:9001
+MQTT_BROWSER_USERNAME=web-readonly
+MQTT_BROWSER_PASSWORD=<secret>
+# MQTT_BROWSER_ALLOW_INSECURE is unset or false
+```
+
+The local broker exposes `127.0.0.1:1883` and `127.0.0.1:9001` only. To connect a
+real device or a browser on another PC, follow
+[the mock-data guide](../iot/mock-data/README.md#実機で試す場合), publish the
+broker ports to the LAN, and pass the Docker host's address at startup:
+
+```bash
+MQTT_BROWSER_WS_URL=ws://192.168.1.10:9001 \
+  docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
+```
+
+The bundled `main/broker/mosquitto.conf` allows anonymous access and is for local
+development only; add authentication, ACLs, and TLS before exposing it to a LAN or
+the internet.
+
 ## Environment
 
 Copy `.env.example` to `.env` and set keys:
@@ -35,6 +89,15 @@ Copy `.env.example` to `.env` and set keys:
 - `CLERK_WEBHOOK_SECRET` (webhook verification)
 - `API_BASE_URL` (optional override)
 - `APP_URL` (optional; e.g. `http://localhost:3000`). Invitation emails link to `<APP_URL>/sign-up`. If unset, the link opens Clerk's hosted page instead. Must be a valid URL when set (checked at startup). Set it in production.
+- `MQTT_BROWSER_WS_URL` (broker WebSocket URL the browser connects to; `wss://` in production)
+- `MQTT_BROWSER_USERNAME` / `MQTT_BROWSER_PASSWORD` (read-only account for `fall/+/events`; required in production)
+- `MQTT_BROWSER_ALLOW_INSECURE` (local Docker only; allows `ws://` and anonymous access when exactly `true`)
+
+### Realtime receiver notes
+
+- Device assignments are refreshed every 30 seconds while the dashboard is visible, and immediately when the tab regains focus. They are no longer updated only on MQTT reconnect.
+- Unhandled alerts merge by device code **and resident**. If a device is reassigned, a fall for the new resident creates a separate alert and rings the alarm instead of merging into the previous resident's alert.
+- Unassigned alerts can still be completed later when a result for the same device identifies a resident.
 
 ## Scheduled jobs (Heroku Scheduler)
 

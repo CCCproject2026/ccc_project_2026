@@ -208,11 +208,35 @@ Compose の healthcheck は live を使用します。
 
 ### 3. Web App
 
+ローカルで Next.js だけを起動する場合:
+
 ```bash
 cd main/web
 pnpm install
 pnpm dev
 ```
+
+#### Docker Compose（Web + MQTT Broker + DB）
+
+リポジトリ直下から、Web・MQTT Broker・AI Server・PostgreSQL をまとめて起動できます。
+初回だけ環境ファイルをテンプレートから作成し、Clerk の開発用キーなどを設定します。
+
+```bash
+cp main/.env.db.example main/.env.db
+cp main/ai/.env.docker.example main/ai/.env.docker
+cp main/web/.env.docker.example main/web/.env.docker
+# main/web/.env.docker の Clerk キーと STAFF_TOKEN_SECRET を設定する
+
+docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
+```
+
+`http://localhost:3000` を開きます。ブラウザは Broker の WebSocket (`ws://localhost:9001`) へ直接接続し、
+`fall/+/events` を購読します。
+
+`docker-compose.local.yml` は**ローカル専用**です。同梱の Mosquitto は認証なしの `ws://` なので、
+`NODE_ENV=production` の Web イメージでもローカル検証に限り接続を許可します。
+本番ではこのファイルを読み込まず、`wss://` と読み取り専用アカウントを設定してください。
+詳細は [Web App README](main/web/README.md#docker-compose-local) を参照してください。
 
 ### 4. Database / Prisma
 

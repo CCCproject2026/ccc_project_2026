@@ -10,6 +10,10 @@ main/web/.env.*
 main/web/prisma/.env
 main/web/prisma/.env.*
 !main/web/.env.example
+# ローカルDocker用のテンプレート（秘密値は含めない）
+!main/.env.db.example
+!main/ai/.env.docker.example
+!main/web/.env.docker.example
 *.pem
 *.key
 *.crt
@@ -100,6 +104,7 @@ main/iot/*
 main/iot/mock-data/*
 !main/iot/mock-data/generate_telemetry.py
 !main/iot/mock-data/publish_telemetry.py
+!main/iot/mock-data/send_live_sensor.py
 !main/iot/mock-data/README.md
 !main/iot/mock-data/telemetry-3min.jsonl
 

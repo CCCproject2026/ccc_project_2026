@@ -17,8 +17,20 @@ export function getBrowserBrokerCredentials(): BrokerCredentials {
 		);
 	}
 
+	const production = process.env.NODE_ENV === "production";
+	// ローカルDocker検証だけの抜け道。明示的に true にした場合に限り、
+	// production ビルドでも ws:// と匿名接続を許可する
+	const allowInsecure = env.MQTT_BROWSER_ALLOW_INSECURE === "true";
+	const requireSecure = production && !allowInsecure;
+
+	if (production && allowInsecure) {
+		console.warn(
+			"[realtime] MQTT_BROWSER_ALLOW_INSECURE=true: ws:// と匿名接続を許可しています（ローカル検証専用）",
+		);
+	}
+
 	// 本番は wss:// だけ。暗号化されていない接続でパスワードを送らない
-	if (process.env.NODE_ENV === "production" && !url.startsWith("wss://")) {
+	if (requireSecure && !url.startsWith("wss://")) {
 		console.error(
 			"[realtime] MQTT_BROWSER_WS_URL must use wss:// in production",
 		);
@@ -34,10 +46,7 @@ export function getBrowserBrokerCredentials(): BrokerCredentials {
 	const password = env.MQTT_BROWSER_PASSWORD || null;
 
 	// 開発の匿名設定を本番で使わない
-	if (
-		process.env.NODE_ENV === "production" &&
-		(username === null || password === null)
-	) {
+	if (requireSecure && (username === null || password === null)) {
 		console.error("[realtime] browser MQTT account is not set in production");
 		throw new ApiError(
 			503,

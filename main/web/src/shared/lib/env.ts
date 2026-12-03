@@ -44,6 +44,9 @@ const serverEnvSchema = z.object({
 	// 開発の匿名接続では空にする。Broker の管理者や AI・Device 用のものは入れない
 	MQTT_BROWSER_USERNAME: z.string().optional(),
 	MQTT_BROWSER_PASSWORD: z.string().optional(),
+	// ローカルDockerのように NODE_ENV=production のまま ws:// と匿名接続を試すための
+	// 明示的な許可。本番では絶対に true にしない
+	MQTT_BROWSER_ALLOW_INSECURE: z.enum(["true", "false"]).optional(),
 	STAFF_TOKEN_SECRET: z
 		.string()
 		.refine(
