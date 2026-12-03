@@ -97,6 +97,22 @@ class Settings:
             raise ValueError(
                 "BUFFER_MIN_GAP_SECONDS: BUFFER_MAX_GAP_SECONDS以下にしてください"
             )
+        # 公称サンプル間隔を異常扱いする設定では毎点resetされWindowが出なくなる。
+        nominal_interval = 1.0 / self.sampling_rate
+        if (
+            self.buffer_min_gap_seconds is not None
+            and self.buffer_min_gap_seconds >= nominal_interval
+        ):
+            raise ValueError(
+                "BUFFER_MIN_GAP_SECONDS: サンプル間隔(1/SAMPLING_RATE)未満にしてください"
+            )
+        if (
+            self.buffer_max_gap_seconds is not None
+            and self.buffer_max_gap_seconds <= nominal_interval
+        ):
+            raise ValueError(
+                "BUFFER_MAX_GAP_SECONDS: サンプル間隔(1/SAMPLING_RATE)より大きくしてください"
+            )
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":

@@ -143,6 +143,11 @@ class InputPipeline:
         except BufferCapacityError as error:
             # codeは生payloadに由来するため出力せず、安全な理由だけを返す。
             raise InvalidSensorBatch(str(error)) from None
+        except ValueError:
+            # float32範囲外等の不正値でWorkerを停止させない。途中まで追加した
+            # サンプルが残らないよう、当該デバイスの連続区間を破棄して拒否する。
+            self.buffer_manager.reset(batch.device_code, reason="invalid_sample")
+            raise InvalidSensorBatch("invalid_sample") from None
         with self.connection.state_lock:
             self._ensure_current_batch(batch)
             self.accepted_batches += 1
