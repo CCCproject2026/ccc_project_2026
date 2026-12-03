@@ -36,16 +36,15 @@ cp main/ai/.env.docker.example main/ai/.env.docker
 cp main/web/.env.docker.example main/web/.env.docker
 # edit main/web/.env.docker: Clerk keys, STAFF_TOKEN_SECRET, DEVICE_API_TOKEN
 
-docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
+docker compose up -d --build
 ```
 
 Open `http://localhost:3000`. The browser connects directly to the broker over
 WebSocket and subscribes to `fall/+/events`; the AI server publishes results there.
 
-Why the override is needed: the Web image runs with `NODE_ENV=production`, and the
-committed production guard requires `wss://` plus a username/password. The bundled
-development broker is plain `ws://` with anonymous access, so
-`docker-compose.local.yml` explicitly sets:
+The bundled broker accepts anonymous `ws://` connections. The Web image runs with
+`NODE_ENV=production`, so the local `main/web/.env.docker.example` explicitly opts in.
+If you already have a `main/web/.env.docker`, add these settings to it:
 
 ```env
 MQTT_BROWSER_WS_URL=ws://localhost:9001
@@ -55,7 +54,7 @@ MQTT_BROWSER_PASSWORD=
 ```
 
 `MQTT_BROWSER_ALLOW_INSECURE` only has an effect when it is exactly `true`.
-Never enable it in production, and do not load `docker-compose.local.yml` there.
+Keep it unset or false in production.
 
 For production, use an authenticated, read-only broker account and `wss://`:
 
@@ -69,12 +68,8 @@ MQTT_BROWSER_PASSWORD=<secret>
 The local broker exposes `127.0.0.1:1883` and `127.0.0.1:9001` only. To connect a
 real device or a browser on another PC, follow
 [the mock-data guide](../iot/mock-data/README.md#実機で試す場合), publish the
-broker ports to the LAN, and pass the Docker host's address at startup:
-
-```bash
-MQTT_BROWSER_WS_URL=ws://192.168.1.10:9001 \
-  docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
-```
+broker ports to the LAN, and set `MQTT_BROWSER_WS_URL` in `main/web/.env.docker`
+to the browser-reachable broker address before starting Compose.
 
 The bundled `main/broker/mosquitto.conf` allows anonymous access and is for local
 development only; add authentication, ACLs, and TLS before exposing it to a LAN or

@@ -23,8 +23,6 @@ export type CredentialsResult =
 export type FallConnectionOptions = {
 	onStatus: (status: ConnectionStatus) => void;
 	onMessage: (topic: string, payload: Uint8Array, retained: boolean) => void;
-	/** 切断のあと、もう一度 live になったとき（機器一覧の取り直しに使う） */
-	onReconnected: () => void;
 	/** 接続情報の取得。テストしやすいように差し替えられるようにする */
 	fetchCredentials?: () => Promise<CredentialsResult>;
 };
@@ -44,7 +42,6 @@ export function startFallConnection(
 	let retryTimer: ReturnType<typeof setTimeout> | null = null;
 	let retryCount = 0; // 待ち時間を決めるための、続けて失敗した回数
 	let authRejectCount = 0; // 認証拒否の回数（2回目で止める）
-	let wasLiveBefore = false; // 一度でも live になったか（つながり直しの判定）
 	// 古い接続のイベントを無視するための番号。接続をやり直すたびに増やす
 	let generation = 0;
 
@@ -167,10 +164,6 @@ export function startFallConnection(
 				}
 				retryCount = 0;
 				setStatus({ kind: "live" });
-				if (wasLiveBefore) {
-					options.onReconnected();
-				}
-				wasLiveBefore = true;
 			});
 		});
 

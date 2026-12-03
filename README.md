@@ -227,15 +227,15 @@ cp main/ai/.env.docker.example main/ai/.env.docker
 cp main/web/.env.docker.example main/web/.env.docker
 # main/web/.env.docker の Clerk キーと STAFF_TOKEN_SECRET を設定する
 
-docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
+docker compose up -d --build
 ```
 
 `http://localhost:3000` を開きます。ブラウザは Broker の WebSocket (`ws://localhost:9001`) へ直接接続し、
 `fall/+/events` を購読します。
 
-`docker-compose.local.yml` は**ローカル専用**です。同梱の Mosquitto は認証なしの `ws://` なので、
-`NODE_ENV=production` の Web イメージでもローカル検証に限り接続を許可します。
-本番ではこのファイルを読み込まず、`wss://` と読み取り専用アカウントを設定してください。
+`main/web/.env.docker.example` はローカル検証用の MQTT 設定を含みます。
+既存の `main/web/.env.docker` を使う場合は、同ファイルから MQTT 設定を追加してください。
+本番では `MQTT_BROWSER_ALLOW_INSECURE` を未設定または `false` にして、`wss://` と読み取り専用アカウントを設定します。
 詳細は [Web App README](main/web/README.md#docker-compose-local) を参照してください。
 
 ### 4. Database / Prisma

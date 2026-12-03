@@ -81,7 +81,7 @@ export type ReceiveResult = {
 export function receiveEvent(
 	state: ReceiverState,
 	event: FallEvent,
-	directory: readonly DeviceAssignmentEntry[],
+	directory: readonly DeviceAssignmentEntry[] | undefined,
 	now: Date,
 ): ReceiveResult {
 	const nowMs = now.getTime();
@@ -89,10 +89,16 @@ export function receiveEvent(
 	// R2: fall でも normal でも、最後の受信時刻を更新する
 	let next: ReceiverState = {
 		...state,
-		lastReceivedAt: event.receivedAt,
+		lastReceivedAt: maxDate(
+			state.lastReceivedAt ?? event.receivedAt,
+			event.receivedAt,
+		),
 		lastReceivedByDevice: {
 			...state.lastReceivedByDevice,
-			[event.deviceCode]: event.receivedAt,
+			[event.deviceCode]: maxDate(
+				state.lastReceivedByDevice[event.deviceCode] ?? event.receivedAt,
+				event.receivedAt,
+			),
 		},
 	};
 
@@ -124,29 +130,22 @@ export function receiveEvent(
 	}
 
 	// R6: detected_at の時点で有効な割当を探す。見つからなくても fall は捨てない
-	const elder = findElder(directory, event.deviceCode, event.detectedAt);
+	const elder = findElder(directory ?? [], event.deviceCode, event.detectedAt);
 
 	// R7: 同じ機器・同じ利用者の「未対応」アラートがあれば、件数と検知時刻をまとめる。
 	// 対応開始後に届いた fall は、別のアラートにする（Web基本設計「アラートと対応操作」）。
 	// 機器が別の利用者へ再割当された場合は、前の利用者のアラートへ混ぜない。
 	// 誤った利用者への表示と、アラームの鳴らし忘れを防ぐ。
-	const elderId = elder?.id ?? null;
-	const unhandledForDevice = next.alerts
-		.map((alert, index) => ({ alert, index }))
-		.filter(
-			({ alert }) =>
-				alert.deviceCode === event.deviceCode && alert.status === "unhandled",
-		);
-	const sameElder = unhandledForDevice.find(
-		({ alert }) => (alert.elder?.id ?? null) === elderId,
-	);
-	// 未割当のアラートは、後から利用者が分かった同じ機器の結果で補完する。
-	// すでに同じ利用者のアラートがある場合は、そちらへまとめる（sameElder）。
-	const unassigned =
-		elderId === null
-			? undefined
-			: unhandledForDevice.find(({ alert }) => alert.elder === null);
-	const index = (sameElder ?? unassigned)?.index ?? -1;
+	// 取得に失敗した場合は、利用者を推測せず別のアラートとして扱う。
+	const index =
+		directory === undefined
+			? -1
+			: next.alerts.findIndex(
+					(alert) =>
+						alert.deviceCode === event.deviceCode &&
+						alert.status === "unhandled" &&
+						(alert.elder?.id ?? null) === (elder?.id ?? null),
+				);
 	if (index !== -1) {
 		const existing = next.alerts[index];
 		// 「遅れて届いた」アラートに、今起きた新しい fall が来たら合図を出す。
@@ -155,8 +154,7 @@ export function receiveEvent(
 		const merged: UnhandledAlert = {
 			...existing,
 			late: existing.late && late,
-			// 最初に未割当でも、後の結果で利用者が分かれば表示する
-			elder: existing.elder ?? elder,
+			elder,
 			firstDetectedAt: minDate(existing.firstDetectedAt, event.detectedAt),
 			lastDetectedAt: maxDate(existing.lastDetectedAt, event.detectedAt),
 			fallCount: existing.fallCount + 1,

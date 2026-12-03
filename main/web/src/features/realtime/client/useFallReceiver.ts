@@ -1,7 +1,6 @@
 "use client";
 
 // 接続（mqtt-connection）と判定（receive-pipeline）をつなぎ、状態を持つ hook
-import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
 	ConnectionStatus,
@@ -31,14 +30,9 @@ export type FallReceiver = {
 	completeAlert: (alertId: string) => void;
 };
 
-/** 表示中も機器の割当変更を反映する間隔 */
-export const DIRECTORY_REFRESH_MS = 30_000;
-
 export function useFallReceiver(
-	directory: readonly DeviceAssignmentEntry[],
 	onNewAlert?: (alert: UnhandledAlert) => void,
 ): FallReceiver {
-	const router = useRouter();
 	const [connection, setConnection] = useState<ConnectionStatus>({
 		kind: "fetching_credentials",
 	});
@@ -48,37 +42,16 @@ export function useFallReceiver(
 	// MQTT のコールバックから最新の値を読むため、ref にも持つ。
 	// （useReducer だと、合図 onNewAlert を出すかどうかを同じ場所で決められないため）
 	const stateRef = useRef(state);
-	const directoryRef = useRef(directory);
 	const onNewAlertRef = useRef(onNewAlert);
-	const routerRef = useRef(router);
 
-	// props が変わったら（router.refresh() で機器一覧を取り直したときなど）ref を更新する
 	useEffect(() => {
-		directoryRef.current = directory;
 		onNewAlertRef.current = onNewAlert;
-		routerRef.current = router;
-	}, [directory, onNewAlert, router]);
-
-	// 割当の変更を、MQTT の再接続を待たずに反映する。
-	// 非表示のタブでは問い合わせず、再表示・フォーカス時にすぐ取り直す。
-	useEffect(() => {
-		function refreshIfVisible() {
-			if (document.visibilityState === "visible") {
-				routerRef.current.refresh();
-			}
-		}
-		const timer = setInterval(refreshIfVisible, DIRECTORY_REFRESH_MS);
-		document.addEventListener("visibilitychange", refreshIfVisible);
-		window.addEventListener("focus", refreshIfVisible);
-		return () => {
-			clearInterval(timer);
-			document.removeEventListener("visibilitychange", refreshIfVisible);
-			window.removeEventListener("focus", refreshIfVisible);
-		};
-	}, []);
+	}, [onNewAlert]);
 
 	// タブ1つにつき接続は1本。画面を閉じたら切る
 	useEffect(() => {
+		const lifecycle = new AbortController();
+
 		function applyState(next: ReceiverState) {
 			stateRef.current = next;
 			setState(next);
@@ -94,7 +67,7 @@ export function useFallReceiver(
 			);
 		}
 
-		function handleMessage(
+		async function handleMessage(
 			topic: string,
 			payload: Uint8Array,
 			retained: boolean,
@@ -107,10 +80,31 @@ export function useFallReceiver(
 					drop(parsed.reason);
 					return;
 				}
+				let directory: DeviceAssignmentEntry[] | undefined = [];
+				if (parsed.event.result === "fall") {
+					const query = new URLSearchParams({
+						deviceCode: parsed.event.deviceCode,
+						detectedAt: parsed.event.detectedAt.toISOString(),
+					});
+					try {
+						const response = await fetch(`/api/realtime/assignment?${query}`, {
+							cache: "no-store",
+							signal: AbortSignal.any([
+								lifecycle.signal,
+								AbortSignal.timeout(3_000),
+							]),
+						});
+						if (!response.ok) throw new Error("Assignment lookup failed");
+						directory = await response.json();
+					} catch {
+						directory = undefined;
+					}
+				}
+				if (lifecycle.signal.aborted) return;
 				const result = receiveEvent(
 					stateRef.current,
 					parsed.event,
-					directoryRef.current,
+					directory,
 					now,
 				);
 				applyState(result.state);
@@ -125,12 +119,15 @@ export function useFallReceiver(
 
 		const connectionHandle = startFallConnection({
 			onStatus: setConnection,
-			onMessage: handleMessage,
-			// 割当の変更を反映するため、つながり直したら機器一覧も取り直す
-			onReconnected: () => routerRef.current.refresh(),
+			onMessage: (topic, payload, retained) => {
+				void handleMessage(topic, payload, retained);
+			},
 		});
 
-		return () => connectionHandle.stop();
+		return () => {
+			lifecycle.abort();
+			connectionHandle.stop();
+		};
 	}, []);
 
 	// 画面の操作から状態を変える。stateRef と React の状態を一緒に更新する

@@ -130,30 +130,10 @@ Topicは各行の `device_id` から `fall/{device_id}/data` を作ります。
 - 結果Topic: `fall/{device_code}/events`（AIが送信。Webが購読）
 
 現在の `docker-compose.yml` は、Brokerの1883/9001を `127.0.0.1` にだけ公開しています。
-LAN上の実機から接続するには、ローカル用の `docker-compose.local.yml` にポート公開を追加し、
-実機の接続先をDockerホストのLAN IPにします。
-
-```yaml
-# docker-compose.local.yml
-services:
-  mqtt-broker:
-    ports:
-      - "1883:1883"   # 実機から接続する場合。LANへ公開される
-      - "9001:9001"   # 別PCのブラウザから見る場合
-```
-
-現在の `main/broker/mosquitto.conf` は開発用の匿名接続です。LANへ公開する前に、認証・ACL・TLSを設定してください。インターネットへ直接公開しないでください。
-
-Webを別PCのブラウザから開く場合は、起動時に接続先をDockerホストのLAN IPへ差し替えます。
-
-```sh
-MQTT_BROWSER_WS_URL=ws://192.168.1.10:9001 \
-  docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
-```
-
-`docker-compose.local.yml` は、ローカル検証に限り `ws://` と匿名接続を許可します
-（`MQTT_BROWSER_ALLOW_INSECURE=true`）。本番は `wss://` と読み取り専用アカウントを使い、
-このファイルを読み込まないでください。
+LAN上の実機を接続する場合は、DockerホストのLAN IPを実機の接続先に設定します。
+BrokerをLANへ公開する前に、認証・ACL・TLSを設定してください。
+別PCのブラウザから開く場合は、`main/web/.env.docker` の `MQTT_BROWSER_WS_URL` に
+ブラウザから接続可能なBrokerのアドレスを設定します。
 
 実機の `device_code` をWebのDBへ登録すると、ダッシュボードに利用者名が表示されます。
 未登録でも `fall` は未割当のアラートとして表示されますが、利用者との紐づけはされません。

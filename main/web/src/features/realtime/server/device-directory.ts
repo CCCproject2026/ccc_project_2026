@@ -1,20 +1,19 @@
 import "server-only";
-import { requireStaffPage } from "@/shared/lib/auth";
 import { prisma } from "@/shared/lib/prisma";
 import type { DeviceAssignmentEntry } from "../types";
 
-// 割当が外れた直後に届いた結果にも利用者を出せるよう、この時間内に外れた割当も含める
-const RECENTLY_UNASSIGNED_MS = 10 * 60 * 1000;
-
-// 機器 → 利用者の一覧を作る（詳細設計 web/03 の7.2）
-// ブラウザへ props で渡すため、渡すのは名前と部屋だけにする（個人情報の最小化）
-export async function getDeviceDirectory(): Promise<DeviceAssignmentEntry[]> {
-	// 認可はデータ取得の入口で行う（layout だけに頼らない）
-	await requireStaffPage();
-
-	const since = new Date(Date.now() - RECENTLY_UNASSIGNED_MS);
+// 検知時刻に有効な割当だけを返す。呼び出し元でスタッフ認証を行う。
+export async function getDeviceDirectory(
+	deviceCode: string,
+	detectedAt: Date,
+): Promise<DeviceAssignmentEntry[]> {
 	const rows = await prisma.deviceAssignment.findMany({
-		where: { OR: [{ unassignedAt: null }, { unassignedAt: { gt: since } }] },
+		where: {
+			device: { deviceCode },
+			assignedAt: { lte: detectedAt },
+			OR: [{ unassignedAt: null }, { unassignedAt: { gt: detectedAt } }],
+		},
+		take: 1,
 		select: {
 			assignedAt: true,
 			unassignedAt: true,
