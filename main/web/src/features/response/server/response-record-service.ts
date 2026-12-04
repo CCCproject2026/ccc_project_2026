@@ -1,5 +1,5 @@
 import "server-only";
-import type { User } from "@prisma/client";
+import { Prisma, type User } from "@prisma/client";
 import { ApiError } from "@/shared/lib/api-error";
 import { prisma } from "@/shared/lib/prisma";
 import type { ResponseRecordCreateInput } from "../schemas/response-record-input";
@@ -24,17 +24,33 @@ export async function createResponseRecord(
 		throw new ApiError(404, "NOT_FOUND", "対象の高齢者が見つかりません");
 	}
 
-	const record = await prisma.responseRecord.create({
-		data: {
-			elderId: elder.id,
-			staffId: staff.id, // 投稿者はログイン中のスタッフ（画面からは受け取らない）
-			content: input.content,
-			isActualFall: input.isActualFall,
-			responseStartedAt,
-			completedAt,
-		},
-		select: { id: true, completedAt: true },
-	});
-
-	return { id: record.id, completedAt: record.completedAt.toISOString() };
+	try {
+		const record = await prisma.responseRecord.create({
+			data: {
+				fallEventKey: input.fallEventKey,
+				elderId: elder.id,
+				staffId: staff.id, // 投稿者はログイン中のスタッフ（画面からは受け取らない）
+				content: input.content,
+				isActualFall: input.isActualFall,
+				responseStartedAt,
+				completedAt,
+			},
+			select: { id: true, completedAt: true },
+		});
+		return { id: record.id, completedAt: record.completedAt.toISOString() };
+	} catch (error) {
+		if (
+			error instanceof Prisma.PrismaClientKnownRequestError &&
+			error.code === "P2002" &&
+			Array.isArray(error.meta?.target) &&
+			error.meta.target.includes("fallEventKey")
+		) {
+			throw new ApiError(
+				409,
+				"DUPLICATE",
+				"このアラートの対応記録はすでに保存されています",
+			);
+		}
+		throw error;
+	}
 }
