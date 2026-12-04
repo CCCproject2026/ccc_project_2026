@@ -8,6 +8,11 @@ export const RESPONSE_CONTENT_MAX_LENGTH = 2000;
 export const RESPONSE_MAX_ELAPSED_MS = 24 * 60 * 60 * 1000;
 
 export const responseRecordCreateSchema = z.object({
+	fallEventKey: z
+		.string()
+		.regex(/^(id:|alt:).+/s)
+		.max(192)
+		.optional(),
 	elderId: z.string().min(1).max(64),
 	// 空白だけは不可（DB の response_record_content_check と同じ）
 	content: z

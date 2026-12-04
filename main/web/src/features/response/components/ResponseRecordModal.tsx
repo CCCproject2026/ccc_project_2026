@@ -88,6 +88,7 @@ export function ResponseRecordModal({
 						? false
 						: undefined,
 			// 時刻ではなく経過時間を送る（PC の時計のずれの影響を受けない）
+			fallEventKey: alert.alertId,
 			elapsedMs: Math.max(0, Date.now() - alert.responseStartedAt.getTime()),
 		});
 		if (!parsed.success) {
