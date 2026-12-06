@@ -16,7 +16,10 @@ from app.processing.buffer import (
     BufferCapacityError,
     BufferManager,
     ContinuityPolicy,
+    SensorWindow,
 )
+from app.processing.inference import InferenceEngine
+from app.processing.result import create_result_event, format_utc
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +33,13 @@ class InputPipeline:
         self.accepted_batches = 0
         self.accepted_samples = 0
         self.rejected_batches = 0
-        # Bufferの状態もWorkerだけが変更する。推論・結果送信はAI-15以降で接続する。
+        self.published_results = 0
+        self.publish_failures = 0
+        self.inference_errors = 0
+        self.last_result_published_at: datetime | None = None
+        self.server_run_id = str(uuid4())
+        self.inference = inference
+        # Bufferの状態もWorkerだけが変更する。
         # ContinuityPolicyの数値は開発用候補。担当者合意前に本番値として扱わない。
         self.buffer_manager = BufferManager(
             policy=ContinuityPolicy(
