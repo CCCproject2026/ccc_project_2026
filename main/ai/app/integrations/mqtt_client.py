@@ -1,5 +1,6 @@
-"""MQTT接続・購読と、既存バッチ入力処理へのアダプター。"""
+"""MQTT接続・購読・結果/ログPublishと、既存バッチ入力処理へのアダプター。"""
 
+import json
 import logging
 import ssl
 from dataclasses import dataclass
@@ -16,6 +17,14 @@ from app.domain.sensor import InvalidSensorBatch
 from app.integrations.sensor_json import MAX_PAYLOAD_BYTES, decode_batch
 
 logger = logging.getLogger(__name__)
+
+# Web側（docs/detailed_design/web/03）が購読する契約。Topic・QoSは未合意の候補値。
+RESULT_TOPIC_TEMPLATE = "fall/{device_code}/events"
+LOG_TOPIC = "ai/server/logs"
+RESULT_QOS = 1
+LOG_QOS = 0
+MAX_QUEUED_MESSAGES = 100
+MAX_INFLIGHT_MESSAGES = 10
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,6 +169,9 @@ class MqttConnection:
         )
         self.client.connect_timeout = 3.0
         self.client.reconnect_delay_set(min_delay=1, max_delay=30)
+        # 結果・ログでPahoのメモリを無制限に使わない。
+        self.client.max_queued_messages = MAX_QUEUED_MESSAGES
+        self.client.max_inflight_messages = MAX_INFLIGHT_MESSAGES
         if settings.mqtt_username:
             self.client.username_pw_set(settings.mqtt_username, settings.mqtt_password)
         if settings.mqtt_tls:
@@ -203,6 +215,47 @@ class MqttConnection:
             raise RuntimeError("MQTT shutdown timed out")
         if errors:
             raise RuntimeError("MQTT shutdown failed")
+
+    def can_publish(self, generation: int) -> bool:
+        """Windowが現在の接続世代に属し、結果を送れる状態かを返す。"""
+        with self.state_lock:
+            return (
+                not self.stopping
+                and self.connected
+                and self.subscribed
+                and generation == self.generation
+            )
+
+    def publish_result(self, device_code: str, payload: bytes) -> bool:
+        topic = RESULT_TOPIC_TEMPLATE.format(device_code=device_code)
+        return self._publish(topic, payload, qos=RESULT_QOS, retain=False)
+
+    def publish_operation_log(self, record: dict[str, object]) -> bool:
+        try:
+            payload = json.dumps(
+                record, separators=(",", ":"), ensure_ascii=False
+            ).encode("utf-8")
+        except (TypeError, ValueError):
+            logger.error("MQTT_LOG_ENCODE_FAILED")
+            return False
+        return self._publish(LOG_TOPIC, payload, qos=LOG_QOS, retain=False)
+
+    def _publish(self, topic: str, payload: bytes, *, qos: int, retain: bool) -> bool:
+        # publish()はPahoの送信キューへの受付まで。ACK待ちでWorkerを止めない。
+        with self.state_lock:
+            if self.stopping or not self.connected:
+                return False
+        try:
+            info = self.client.publish(topic, payload, qos=qos, retain=retain)
+        except Exception as error:
+            logger.error("MQTT_PUBLISH_FAILED reason=%s", type(error).__name__)
+            return False
+        if info.rc != mqtt.MQTT_ERR_SUCCESS:
+            logger.error(
+                "MQTT_PUBLISH_FAILED reason=paho_rc qos=%d rc=%d", qos, info.rc
+            )
+            return False
+        return True
 
     def _invalidate(self) -> None:
         """呼出元がstate_lockを持つ。切断前のQueueを論理的に失効する。"""
