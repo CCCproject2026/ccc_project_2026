@@ -27,6 +27,21 @@ logger = logging.getLogger(__name__)
 WORKER_SHUTDOWN_RESERVE_SECONDS = 0.5
 
 
+def _seconds(value: float | None) -> timedelta | None:
+    return None if value is None else timedelta(seconds=value)
+
+
+def continuity_policy(settings: Settings) -> ContinuityPolicy:
+    """環境変数で明示された時刻境界だけをBufferへ渡す。未設定の検査は無効。"""
+    return ContinuityPolicy(
+        min_interval=_seconds(settings.buffer_min_gap_seconds),
+        max_interval=_seconds(settings.buffer_max_gap_seconds),
+        max_sample_age=_seconds(settings.buffer_max_sample_age_seconds),
+        max_future_skew=_seconds(settings.buffer_max_future_skew_seconds),
+        offline_after=_seconds(settings.offline_timeout_seconds),
+    )
+
+
 class InputPipeline:
     def __init__(self, settings: Settings, inference: InferenceEngine) -> None:
         self.stop_requested = Event()
@@ -40,15 +55,9 @@ class InputPipeline:
         self.server_run_id = str(uuid4())
         self.inference = inference
         # Bufferの状態もWorkerだけが変更する。
-        # ContinuityPolicyの数値は開発用候補。担当者合意前に本番値として扱わない。
+        # 時刻境界は未合意のため、明示設定された場合だけ有効化する。
         self.buffer_manager = BufferManager(
-            policy=ContinuityPolicy(
-                min_interval=timedelta(milliseconds=1),
-                max_interval=timedelta(seconds=1),
-                max_sample_age=timedelta(seconds=60),
-                max_future_skew=timedelta(seconds=5),
-                offline_after=timedelta(seconds=30),
-            ),
+            policy=continuity_policy(settings),
             window_step=settings.window_step,
         )
         self.device_manager = (
@@ -167,9 +176,11 @@ class InputPipeline:
         except BufferCapacityError as error:
             # codeは生payloadに由来するため出力せず、安全な理由だけを返す。
             raise InvalidSensorBatch(str(error)) from None
-        except ValueError as error:
-            # decode通過後の境界値異常はWorkerを落とさず、安全な理由で拒否する。
-            raise InvalidSensorBatch("invalid_sample") from error
+        except ValueError:
+            # float32範囲外等の不正値でWorkerを停止させない。途中まで追加した
+            # サンプルが残らないよう、当該デバイスの連続区間を破棄して拒否する。
+            self.buffer_manager.reset(batch.device_code, reason="invalid_sample")
+            raise InvalidSensorBatch("invalid_sample") from None
         with self.connection.state_lock:
             self._ensure_current_batch(batch)
             self.accepted_batches += 1

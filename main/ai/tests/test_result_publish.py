@@ -9,7 +9,7 @@ import numpy as np
 
 from app.application.sensor_input import SensorInputService
 from app.core.config import Settings
-from app.domain.sensor import SensorBatch, SensorSample
+from app.domain.sensor import InvalidSensorBatch, SensorBatch, SensorSample
 from app.integrations.mqtt_client import MqttConnection, MqttSensorInput
 from app.processing.buffer import SensorWindow
 from app.processing.inference import Prediction
@@ -256,6 +256,32 @@ class PipelineAcceptTest(unittest.TestCase):
 
         self.assertEqual(len(pipeline.connection.results), 1)
         self.assertEqual(pipeline.accepted_samples, 100)
+
+    def test_invalid_sample_rejects_batch_and_discards_partial_segment(self):
+        pipeline = pipeline_with(FakeInference(prediction=PREDICTION))
+        good = SensorSample(
+            device_code="ESP32-001",
+            measured_at=STARTED_AT,
+            accelerometer=(0.0, 0.0, 1.0),
+            gyroscope=(0.0, 0.0, 0.0),
+        )
+        # float32範囲外。decodeを通過した後の境界値異常を模擬する。
+        bad = SensorSample(
+            device_code="ESP32-001",
+            measured_at=STARTED_AT + timedelta(milliseconds=20),
+            accelerometer=(1e40, 0.0, 1.0),
+            gyroscope=(0.0, 0.0, 0.0),
+        )
+        batch = SensorBatch("ESP32-001", (good, bad), STARTED_AT, 0)
+        pipeline.connection.subscribed = True
+        pipeline.connection.generation = 0
+        pipeline.receiver.discontinuity.clear()
+
+        with self.assertRaises(InvalidSensorBatch):
+            pipeline._accept_batch(batch)
+
+        self.assertEqual(len(pipeline.buffer_manager), 0)
+        self.assertEqual(pipeline.accepted_samples, 0)
 
 
 if __name__ == "__main__":

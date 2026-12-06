@@ -41,15 +41,16 @@ class AppendOutcome(StrEnum):
 class ContinuityPolicy:
     """担当者が合意した時刻境界を渡す。
 
-    数値は呼出側が明示して渡す。この層は未合意の値を推測せず、境界がないまま
-    連続性検査を無効化することも許可しない。
+    数値は呼出側が明示して渡す。この層は未合意の値を推測しない。``None`` の境界は
+    その検査だけを無効化する（未合意の値を既定値として固定しないため）。重複・逆行の
+    検出は時刻境界に依存せず、常に有効である。
     """
 
-    min_interval: timedelta
-    max_interval: timedelta
-    max_sample_age: timedelta
-    max_future_skew: timedelta
-    offline_after: timedelta
+    min_interval: timedelta | None = None
+    max_interval: timedelta | None = None
+    max_sample_age: timedelta | None = None
+    max_future_skew: timedelta | None = None
+    offline_after: timedelta | None = None
 
     def __post_init__(self) -> None:
         for value in (
@@ -59,9 +60,13 @@ class ContinuityPolicy:
             self.max_future_skew,
             self.offline_after,
         ):
-            if value <= timedelta(0):
+            if value is not None and value <= timedelta(0):
                 raise ValueError("continuity_policy")
-        if self.min_interval > self.max_interval:
+        if (
+            self.min_interval is not None
+            and self.max_interval is not None
+            and self.min_interval > self.max_interval
+        ):
             raise ValueError("continuity_policy")
 
 
@@ -213,14 +218,17 @@ class BufferManager:
         return count
 
     def expire(self, *, now_monotonic: float) -> tuple[str, ...]:
-        """OFFLINE期限を超えたデバイスを削除する。"""
+        """OFFLINE期限を超えたデバイスを削除する。期限未設定なら何もしない。"""
         if not isfinite(now_monotonic):
             raise ValueError("now_monotonic")
+        offline_after = self.policy.offline_after
+        if offline_after is None:
+            return ()
         expired = tuple(
             code
             for code, state in self._buffers.items()
             if now_monotonic - state.last_active_monotonic
-            >= self.policy.offline_after.total_seconds()
+            >= offline_after.total_seconds()
         )
         for code in expired:
             del self._buffers[code]
@@ -259,14 +267,18 @@ class BufferManager:
         return now_utc.astimezone(UTC)
 
     def _is_stale(self, sample: SensorSample, now_utc: datetime) -> bool:
-        return sample.measured_at < now_utc - self.policy.max_sample_age
+        max_age = self.policy.max_sample_age
+        return max_age is not None and sample.measured_at < now_utc - max_age
 
     def _is_future(self, sample: SensorSample, now_utc: datetime) -> bool:
-        return sample.measured_at > now_utc + self.policy.max_future_skew
+        skew = self.policy.max_future_skew
+        return skew is not None and sample.measured_at > now_utc + skew
 
     def _has_interval_discontinuity(self, interval: timedelta) -> bool:
-        return (
-            interval < self.policy.min_interval or interval > self.policy.max_interval
+        low = self.policy.min_interval
+        high = self.policy.max_interval
+        return (low is not None and interval < low) or (
+            high is not None and interval > high
         )
 
     @staticmethod
