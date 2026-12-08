@@ -14,7 +14,7 @@ services:
     depends_on:
       mqtt-broker:
         condition: service_healthy
-    # ready は実パイプライン未実装のため 503。ここでは live を確認する。
+    # ready はモデル互換性（known_io）確認まで 503。コンテナの生存判定には live を使う。
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=2).close()"]
       interval: 5s

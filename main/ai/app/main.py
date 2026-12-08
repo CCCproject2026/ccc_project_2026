@@ -3,6 +3,7 @@
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from app.core.health import evaluate
 from app.core.lifespan import lifespan
 
 app = FastAPI(title="AI Server", lifespan=lifespan)
@@ -10,37 +11,40 @@ app = FastAPI(title="AI Server", lifespan=lifespan)
 
 @app.get("/health/live")
 async def live(request: Request) -> JSONResponse:
-    """アプリと入力Workerの生存。Broker切断だけではliveを落とさない。"""
-    runtime = getattr(request.app.state, "runtime", None)
-    running = (
-        runtime is not None and runtime.started and runtime.pipeline.worker.is_alive()
-    )
+    """プロセスと入力Workerの生存・進捗。Broker切断だけではliveを落とさない。"""
+    health = evaluate(getattr(request.app.state, "runtime", None))
     return JSONResponse(
-        status_code=200 if running else 503,
-        content={"status": "live" if running else "stopped"},
+        status_code=200 if health.live else 503,
+        content={
+            "status": "live" if health.live else "not_live",
+            "worker_progress_age_seconds": health.details.get(
+                "worker_progress_age_seconds"
+            ),
+        },
     )
 
 
 @app.get("/health/ready")
 async def ready(request: Request) -> JSONResponse:
-    """モデル読込と、Device確認から結果配信までの準備完了を区別する。"""
+    """結果を正しく配信できる全条件。未達の理由をreasonsで返す。"""
     runtime = getattr(request.app.state, "runtime", None)
+    health = evaluate(runtime)
     return JSONResponse(
-        status_code=503,
+        status_code=200 if health.ready else 503,
         content={
-            "status": "not_ready",
-            "reason": "model_compatibility_not_verified",
-            "model_loaded": runtime is not None and runtime.started,
+            "status": "ready" if health.ready else "not_ready",
+            "reasons": list(health.reasons),
+            "model_loaded": runtime is not None,
             "model_version": runtime.inference.model_version if runtime else None,
-            "model_compatibility_verified": False,
+            "model_compatibility_verified": bool(
+                runtime and runtime.inference.compatibility_verified
+            ),
             "result_publish": {
                 "topic": "fall/{device_code}/events",
                 "qos": 1,
                 "retain": False,
             },
-            "device_api": runtime.pipeline.snapshot()["device_api"]
-            if runtime
-            else {"configured": False},
+            **health.details,
         },
     )
 
@@ -52,6 +56,8 @@ async def input_health(request: Request) -> JSONResponse:
     if runtime is None or not runtime.started:
         return JSONResponse(status_code=503, content={"status": "stopped"})
     state = runtime.pipeline.snapshot()
+    if runtime.log_forwarder is not None:
+        state["log_forwarding"] = runtime.log_forwarder.counts()
     ready = state["connected"] and state["subscribed"] and state["worker_alive"]
     return JSONResponse(
         status_code=200 if ready else 503,

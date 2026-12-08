@@ -161,6 +161,8 @@ class MqttConnection:
         self.subscribed = False
         self.connected = False
         self.stopping = False
+        # 新着受付だけを止めるフラグ。停止中も送信済み結果のACKは待てるようstoppingと分ける。
+        self.accepting = True
         self.subscription_mid = None
         self.client = _VerifiedMqttClient(
             callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
@@ -194,6 +196,11 @@ class MqttConnection:
         )
         if self.client.loop_start() != mqtt.MQTT_ERR_SUCCESS:
             raise RuntimeError("MQTT network loop could not start")
+
+    def stop_accepting(self) -> None:
+        """停止手順の最初に呼ぶ。新着センサーを受け付けないが、接続とACK受信は維持する。"""
+        with self.state_lock:
+            self.accepting = False
 
     def stop(self, timeout: float) -> None:
         with self.state_lock:
@@ -331,7 +338,7 @@ class MqttConnection:
 
     def _on_message(self, client, userdata, message):
         with self.state_lock:
-            if self.stopping or not self.subscribed:
+            if self.stopping or not self.accepting or not self.subscribed:
                 return
             # callback内では有限Queueへの非ブロッキング投入だけを行う。
             self.receiver.receive(
