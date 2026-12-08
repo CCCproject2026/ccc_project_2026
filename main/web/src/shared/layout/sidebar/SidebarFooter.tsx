@@ -9,12 +9,15 @@ interface SidebarFooterProps {
 	role: UserRole;
 	lastName: string;
 	firstName: string;
+	// 閉じているときは名前・ロールの文字を隠し、アイコンだけにする
+	collapsed?: boolean;
 }
 
 export function SidebarFooter({
 	role,
 	lastName,
 	firstName,
+	collapsed = false,
 }: SidebarFooterProps) {
 	const displayName = `${lastName} ${firstName}`;
 	const initial = lastName.charAt(0) || firstName.charAt(0) || "?";
@@ -31,18 +34,23 @@ export function SidebarFooter({
 			<Link
 				href="/profile"
 				title="マイページ"
-				className="hidden md:flex items-center gap-3 px-2 py-3 border-t border-slate-800 hover:bg-slate-800/50 rounded-xl transition-colors cursor-pointer group"
+				aria-label={collapsed ? `マイページ（${displayName}）` : undefined}
+				className={`hidden md:flex items-center border-t border-slate-800 hover:bg-slate-800/50 rounded-xl transition-colors cursor-pointer group ${
+					collapsed ? "justify-center px-2 py-3" : "gap-3 px-2 py-3"
+				}`}
 			>
 				<SidebarAvatar initial={initial} name={displayName} size="md" />
-				<div>
-					<p className="text-white text-sm leading-tight group-hover:text-primary transition-colors">
-						{displayName}
-					</p>
-					<p className="text-slate-400 text-xs">{roleLabel}</p>
-				</div>
+				{!collapsed && (
+					<div>
+						<p className="text-white text-sm leading-tight group-hover:text-primary transition-colors">
+							{displayName}
+						</p>
+						<p className="text-slate-400 text-xs">{roleLabel}</p>
+					</div>
+				)}
 			</Link>
 
-			<DesktopSignOutButton />
+			<DesktopSignOutButton collapsed={collapsed} />
 		</div>
 	);
 }
