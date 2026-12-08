@@ -41,6 +41,8 @@ class Settings:
 
     QUEUE_CAPACITY: ClassVar[int] = 16
     SHUTDOWN_TIMEOUT_SECONDS: ClassVar[float] = 5.0
+    # 設計05 §2のACK待ち推奨値（[TBD]、T16）。合意まで内部値として扱いenv化しない。
+    RESULT_ACK_TIMEOUT_SECONDS: ClassVar[float] = 5.0
 
     def __post_init__(self) -> None:
         if self.device_api_url or self.device_api_token:

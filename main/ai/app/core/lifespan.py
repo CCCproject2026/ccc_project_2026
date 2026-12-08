@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -10,6 +9,7 @@ from dataclasses import dataclass
 from fastapi import FastAPI
 
 from app.core.config import Settings
+from app.core.logging_setup import setup_logging
 from app.processing.inference import InferenceEngine
 from app.processing.pipeline import InputPipeline
 
@@ -26,12 +26,8 @@ class Runtime:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    # logging_setupの運用ログ転送は別作業。今回は標準ログを使う。
-    logging.basicConfig(
-        level=logging.INFO,
-        stream=sys.stdout,
-        format="%(levelname)s %(name)s %(message)s",
-    )
+    # モデルロード失敗もstdoutへ残すため、最初に設定する。
+    server_run_id = setup_logging()
     settings = Settings.from_env()
     # 設計04: MQTT受付より前に一度ロードする。失敗時は起動を中止する。
     try:
@@ -42,7 +38,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("MODEL_LOADED model_version=%s", inference.model_version)
     runtime = Runtime(
         settings=settings,
-        pipeline=InputPipeline(settings, inference),
+        pipeline=InputPipeline(settings, inference, server_run_id=server_run_id),
         inference=inference,
     )
     app.state.runtime = runtime

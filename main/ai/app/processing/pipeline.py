@@ -11,7 +11,11 @@ from app.application.sensor_input import SensorInputService
 from app.core.config import Settings
 from app.domain.sensor import InvalidSensorBatch, SensorBatch
 from app.integrations.device import DeviceApiClient, DeviceManager
-from app.integrations.mqtt_client import MqttConnection, MqttSensorInput
+from app.integrations.mqtt_client import (
+    MAX_QUEUED_MESSAGES,
+    MqttConnection,
+    MqttSensorInput,
+)
 from app.processing.buffer import (
     BufferCapacityError,
     BufferManager,
@@ -19,7 +23,13 @@ from app.processing.buffer import (
     SensorWindow,
 )
 from app.processing.inference import InferenceEngine
-from app.processing.result import create_result_event, format_utc
+from app.processing.result import (
+    DeliveryState,
+    DeliveryUpdate,
+    ResultDeliveryTracker,
+    create_result_event,
+    format_utc,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -43,17 +53,32 @@ def continuity_policy(settings: Settings) -> ContinuityPolicy:
 
 
 class InputPipeline:
-    def __init__(self, settings: Settings, inference: InferenceEngine) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        inference: InferenceEngine,
+        *,
+        server_run_id: str | None = None,
+    ) -> None:
         self.stop_requested = Event()
         self.accepted_batches = 0
         self.accepted_samples = 0
         self.rejected_batches = 0
+        # published_resultsはPahoが受け付けた件数（ACKED件数ではない）。
         self.published_results = 0
         self.publish_failures = 0
+        self.stale_results = 0
         self.inference_errors = 0
         self.last_result_published_at: datetime | None = None
-        self.server_run_id = str(uuid4())
+        # stdoutログとMQTT運用ログで同じ実行IDを使う。
+        self.server_run_id = server_run_id or str(uuid4())
         self.inference = inference
+        # 送信直前の鮮度上限。未合意のため、Bufferの古さ上限が設定された場合だけ使う。
+        self.result_max_age_seconds = settings.buffer_max_sample_age_seconds
+        self.delivery = ResultDeliveryTracker(
+            ack_timeout_seconds=Settings.RESULT_ACK_TIMEOUT_SECONDS,
+            capacity=MAX_QUEUED_MESSAGES,
+        )
         # Bufferの状態もWorkerだけが変更する。
         # 時刻境界は未合意のため、明示設定された場合だけ有効化する。
         self.buffer_manager = BufferManager(
@@ -120,6 +145,8 @@ class InputPipeline:
                 "queue_size": self.receiver.queue.qsize(),
                 "published_results": self.published_results,
                 "publish_failures": self.publish_failures,
+                "stale_results": self.stale_results,
+                "result_delivery": self.delivery.snapshot(),
                 "inference_errors": self.inference_errors,
                 "last_result_published_at": (
                     format_utc(self.last_result_published_at)
@@ -218,29 +245,38 @@ class InputPipeline:
         duration_ms = round((monotonic() - started) * 1000, 3)
         if not self.connection.can_publish(window.generation):
             # 切断・再接続を跨いだWindowは送らない。再接続後は100点から作り直す。
-            logger.warning("RESULT_DROPPED reason=connection_not_ready")
-            self._publish_log(
-                "WARNING",
-                "RESULT_DROPPED",
-                device_code=window.device_code,
-                window_end=format_utc(window.ended_at),
-                result=prediction.result,
-                error_code="connection_not_ready",
-            )
+            self._drop_result(window, prediction.result, "connection_not_ready")
             return
-        if not self.connection.publish_result(event.device_code, event.encode()):
+        if self._is_stale_result(window):
+            # Queue待ち・推論遅延で古くなった結果を、新規通知として送らない。
+            with self.connection.state_lock:
+                self.stale_results += 1
+            self._drop_result(window, prediction.result, "stale_result")
+            return
+        attempt = self.connection.publish_result(event.device_code, event.encode())
+        updates = self.delivery.record(event, attempt, now_monotonic=monotonic())
+        if attempt.state is not DeliveryState.ACCEPTED_BY_CLIENT:
             with self.connection.state_lock:
                 self.publish_failures += 1
-            logger.error("PUBLISH_ERROR result=%s", prediction.result)
+            logger.error(
+                "PUBLISH_ERROR result=%s state=%s error_code=%s",
+                prediction.result,
+                attempt.state,
+                attempt.error_code,
+            )
             self._publish_log(
                 "ERROR",
                 "PUBLISH_ERROR",
                 device_code=window.device_code,
                 window_end=format_utc(window.ended_at),
                 result=prediction.result,
-                error_code="publish_rejected",
+                event_id=event.event_id,
+                delivery_state=str(attempt.state),
+                error_code=attempt.error_code,
             )
             return
+        # 受付時に返るのは、追跡上限から押し出された古い結果だけ。
+        self._report_delivery(updates)
 
         with self.connection.state_lock:
             self.published_results += 1
@@ -260,6 +296,56 @@ class InputPipeline:
             score=prediction.p_fall,
             duration_ms=duration_ms,
             model_version=prediction.model_version,
+        )
+
+    def _drop_result(self, window: SensorWindow, result: str, reason: str) -> None:
+        logger.warning("RESULT_DROPPED reason=%s", reason)
+        self._publish_log(
+            "WARNING",
+            "RESULT_DROPPED",
+            device_code=window.device_code,
+            window_end=format_utc(window.ended_at),
+            result=result,
+            error_code=reason,
+        )
+
+    def _is_stale_result(self, window: SensorWindow) -> bool:
+        if self.result_max_age_seconds is None:
+            return False
+        age = (datetime.now(UTC) - window.ended_at).total_seconds()
+        return age > self.result_max_age_seconds
+
+    def _poll_deliveries(self) -> None:
+        """Workerから定期的に呼び、ACK済み・送達不明を確定する。待機はしない。"""
+        self._report_delivery(self.delivery.poll(now_monotonic=monotonic()))
+
+    def _report_delivery(self, updates) -> None:
+        for update in updates:
+            self._report_delivery_update(update)
+
+    def _report_delivery_update(self, update: DeliveryUpdate) -> None:
+        waited_ms = round(update.waited_seconds * 1000, 3)
+        if update.state is DeliveryState.ACKED:
+            # 成功ごとのMQTT転送はINFERENCE_SUCCESSで足りるため、stdoutだけに残す。
+            logger.info("RESULT_ACKED waited_ms=%.1f", waited_ms)
+            return
+        # 送達不明は再Publishしない。QoS 1の再送はPahoに任せ、Webが重複を処理する。
+        logger.error(
+            "PUBLISH_ERROR state=%s error_code=%s waited_ms=%.1f",
+            update.state,
+            update.error_code,
+            waited_ms,
+        )
+        self._publish_log(
+            "ERROR",
+            "PUBLISH_ERROR",
+            device_code=update.event.device_code,
+            window_end=format_utc(update.event.detected_at),
+            result=update.event.result,
+            event_id=update.event.event_id,
+            delivery_state=str(update.state),
+            error_code=update.error_code,
+            duration_ms=waited_ms,
         )
 
     def _publish_log(self, level: str, event: str, **fields: object) -> None:
@@ -290,6 +376,7 @@ class InputPipeline:
                 if self.device_manager is not None:
                     self.device_manager.expire()
                     self._update_device_snapshot()
+                self._poll_deliveries()
                 expired = self.buffer_manager.expire(now_monotonic=monotonic())
                 if expired:
                     logger.info("SENSOR_BUFFER_EXPIRED count=%d", len(expired))
