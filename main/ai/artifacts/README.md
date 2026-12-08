@@ -18,9 +18,11 @@ contiguousな `(1,6,100)` Tensor化を行う。`processing/inference.py` はinfe
 float32の `(1,1)` logitを検証してsigmoidを1回適用する。0.5以上をfallとし、NaNや不正shapeをnormalに変換しない。
 補間・再fit・重力除去・単位変換・再学習は行わない。
 
-Device判定・Window連続性・結果送信は未接続なので、MQTT入力から直接predictを呼んでそれらを省略しない。
-`/health/ready` は503を維持し、`model_loaded`、`model_version`、`model_compatibility_verified=false` を返す。
-既知入力が未受領のため、設計04の起動時既知入力確認も未実施。ロード成功は互換性確認済みを意味しない。
+`predict` は単一Workerが、Device判定・Window連続性の検査を通ったWindowにだけ呼ぶ（`processing/pipeline.py`）。
+起動時は合成Windowによる構造smoke test（shape・dtype・有限性・確率範囲）を行い、失敗すれば起動失敗にする。
+これは意味的互換性の証明ではない。既知入力が未受領のため設計04の既知入力照合は未実施で、
+manifestの `known_io.reproduced=false` の間、`/health/ready` は `model_compatibility_not_verified` で503を返す。
+照合が完了したら、下記手順の結果とともに `known_io.reproduced=true` をレビュー付きで設定する。
 
 ## 追加したコードと成果物
 

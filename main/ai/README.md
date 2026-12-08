@@ -127,7 +127,7 @@ main.py → core/lifespan.py が依存関係を組み立てる
 | Endpoint | 200の条件 |
 |---|---|
 | `/health/live` | アプリ起動中、入力Workerが生存し、10秒以内に進捗している（Broker切断だけでは落とさない） |
-| `/health/input` | Broker接続・SUBACK成功・入力Worker生存。受理/拒否件数、結果送信件数も返す |
+| `/health/input` | Broker接続・SUBACK成功・入力Worker生存。受理/拒否件数、結果送信件数、`sample_outcomes`（重複・逆行・断絶・古さ・未来の点の件数）も返す |
 | `/health/ready` | 起動済み・致命障害なし・モデル互換性確認済み（manifestの `known_io.reproduced=true`）・MQTT接続/購読済み・Device APIが正常。未達の理由を `reasons` で返す |
 
 判定は `core/health.py` に集約し、HTTPと1秒ごとの監視タスクが同じ判定を使います。
@@ -201,3 +201,5 @@ Dockerは `uv sync --locked` で不整合を拒否します。
 - `ts` と `ts_ms` はUTCで比較し、差の絶対値1ms以下を許容する。1ms超の不一致とtimezone不一致は引き続き拒否する。各サンプルの時刻は `ts_ms + t` で生成する。
 - 終了時は合計5秒の待機予算内でWorker用に0.5秒を予約し、MQTT停止だけで予算を使い切ることを防ぐ。
 - 確認: Ruff check / format --check（AI・IoT全16ファイル）、git diff --checkを通過。一時コマンドで±1msの受理・±1.001msの拒否、timezone不一致の拒否、ts_ms基準の維持、待機中Workerの終了を確認。MQTT停止をタイムアウトさせる代替処理でも約4.5秒でWorkerが終了し、MQTT側の例外が保持されることを確認した。テストファイルは追加していない。実機IoT・実Brokerでの再確認は未実施。
+
+E2E・異常復旧・Web結合の確認手順と記録は [08 E2E・結合確認手順](../../docs/detailed_design/ai-server/08_E2E・結合確認手順.md) を参照。
