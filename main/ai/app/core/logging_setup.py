@@ -189,13 +189,21 @@ class RepeatAggregator:
         with self._lock:
             return self._flush(None)
 
-    def _key(self, record: logging.LogRecord) -> tuple[str, str]:
-        event, fields = parse_record(record)
+    @staticmethod
+    def _code(record: logging.LogRecord) -> tuple[str, str]:
+        """集約に使う理由コードと、その元のkey名（reason / error_code）。"""
+        _, fields = parse_record(record)
         extra = getattr(record, "fields", None)
         if isinstance(extra, dict):
             fields = {**{k: str(v) for k, v in extra.items()}, **fields}
-        code = fields.get("reason") or fields.get("error_code") or ""
-        key = (event, code[:MAX_VALUE_LENGTH])
+        for name in ("reason", "error_code"):
+            if fields.get(name):
+                return name, fields[name][:MAX_VALUE_LENGTH]
+        return "reason", ""
+
+    def _key(self, record: logging.LogRecord) -> tuple[str, str]:
+        event, _ = parse_record(record)
+        key = (event, self._code(record)[1])
         if key not in self._windows and len(self._windows) >= self.max_keys:
             # 不正なcodeが大量に来ても状態を増やさない。
             return ("AGGREGATION_OVERFLOW", "")
@@ -208,11 +216,31 @@ class RepeatAggregator:
                 continue
             del self._windows[key]
             if window.suppressed:
-                summary = logging.makeLogRecord(window.sample.__dict__)
-                summary.created = time()
-                summary.aggregated_count = window.suppressed
-                out.append(summary)
+                out.append(self._summary(key, window))
         return out
+
+    @staticmethod
+    def _summary(key: tuple[str, str], window: _Window) -> logging.LogRecord:
+        """件数行を作る。最初の1件のevent_id・device_code等は引き継がない。
+
+        引き継ぐと「そのevent_idでN件」と誤読されるため、集約key（event・理由）と
+        件数だけを残す。AGGREGATION_OVERFLOWは元eventを区別できないのでそのまま出す。
+        """
+        event, code = key
+        summary = logging.makeLogRecord(
+            {
+                "name": window.sample.name,
+                "levelno": window.sample.levelno,
+                "levelname": window.sample.levelname,
+                "msg": event,
+                "args": None,
+                "created": time(),
+            }
+        )
+        if code:
+            summary.fields = {RepeatAggregator._code(window.sample)[0]: code}
+        summary.aggregated_count = window.suppressed
+        return summary
 
 
 class AggregatingStreamHandler(logging.StreamHandler):
@@ -301,6 +329,13 @@ class MqttLogForwarder(logging.Handler):
         self._stop.set()
         if self._thread.is_alive():
             self._thread.join(timeout=max(0.0, deadline - monotonic()))
+        # 期限内に送れなかった分は破棄件数に含め、黙って失わない。
+        while True:
+            try:
+                self._queue.get_nowait()
+            except Empty:
+                break
+            self._count("dropped")
         super().close()
 
     def _enqueue(self, payload: dict[str, object]) -> None:

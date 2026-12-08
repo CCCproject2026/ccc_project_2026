@@ -69,7 +69,12 @@ async def _monitor(runtime: Runtime) -> None:
     was_ready: bool | None = None
     while True:
         await asyncio.sleep(Settings.HEALTH_CHECK_INTERVAL_SECONDS)
-        health = evaluate(runtime)
+        try:
+            health = evaluate(runtime)
+        except Exception:
+            # 判定の一時的な失敗で監視タスク自体が消え、致命障害を見逃すことを防ぐ。
+            logger.exception("HEALTH_MONITOR_ERROR")
+            continue
         if health.ready != was_ready:
             if health.ready:
                 logger.info("SERVER_READY")
