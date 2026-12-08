@@ -104,6 +104,10 @@ main.py → core/lifespan.py が依存関係を組み立てる
 - 推論の運用ログは `ai/server/logs` へQoS0・Retainなしでbest effort送信する。
   誤検知の調査用に、Windowごとの `result`・`score`・`duration_ms` を含める。
   生の100点Window、認証情報、例外文字列はログへ出さない。
+- stdoutは `core/logging_setup.py` で1行1JSON（`logged_at`・`level`・`event`・`server_run_id` ほか）。
+  アプリのログは `"EVENT key=value"` 形式で書き、`SAFE_FIELDS` にないkeyは出力しない。例外はクラス名だけ。
+  外部ライブラリの自由文は `LIBRARY_LOG` として本文を出さない。WARNING以上の反復は
+  event/理由コード単位で初回＋60秒ごとの件数（`aggregated: true`）に集約する（key数上限64）。
 - 満杯時の全破棄は暫定方針であり、1台のバーストが他端末にも影響する。
   端末間の連続性を共有する要件は現実装にはないため、端末単位の欠落通知・Buffer resetと、
   満杯時は新着だけを拒否する方式への見直しを検討する。公平性が必要なら端末別Queue・上限も検討する。
