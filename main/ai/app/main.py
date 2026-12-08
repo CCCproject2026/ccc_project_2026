@@ -29,10 +29,15 @@ async def ready(request: Request) -> JSONResponse:
         status_code=503,
         content={
             "status": "not_ready",
-            "reason": "inference_pipeline_not_connected",
+            "reason": "model_compatibility_not_verified",
             "model_loaded": runtime is not None and runtime.started,
             "model_version": runtime.inference.model_version if runtime else None,
             "model_compatibility_verified": False,
+            "result_publish": {
+                "topic": "fall/{device_code}/events",
+                "qos": 1,
+                "retain": False,
+            },
             "device_api": runtime.pipeline.snapshot()["device_api"]
             if runtime
             else {"configured": False},

@@ -215,6 +215,7 @@ model DeviceOperationLog {
 
 model ResponseRecord {
   id                String   @id @default(cuid())
+  fallEventKey      String?  @unique @db.VarChar(192) // 既存の記録やイベントなしの投稿ではNULL
   elderId           String
   staffId           String // ログイン中のUserからサーバー側で設定する
   content           String // 対応内容・メモ。空文字不可

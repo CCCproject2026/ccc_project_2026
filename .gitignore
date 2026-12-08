@@ -10,6 +10,10 @@ main/web/.env.*
 main/web/prisma/.env
 main/web/prisma/.env.*
 !main/web/.env.example
+# ローカルDocker用のテンプレート（秘密値は含めない）
+!main/.env.db.example
+!main/ai/.env.docker.example
+!main/web/.env.docker.example
 *.pem
 *.key
 *.crt
@@ -97,6 +101,9 @@ main/iot/esp32/.pio/
 !.agents/skills/*/
 .agents/skills/*/*
 !.agents/skills/*/SKILL.md
+# Skill正本が持つ参照資料も生成物として共有する。`.agents` 配下の他の個人設定は除外を維持する。
+!.agents/skills/*/references/
+!.agents/skills/*/references/**
 
 # Ignore IoT folder leftovers on non-IoT branches
 main/iot/*
@@ -104,6 +111,7 @@ main/iot/*
 main/iot/mock-data/*
 !main/iot/mock-data/generate_telemetry.py
 !main/iot/mock-data/publish_telemetry.py
+!main/iot/mock-data/send_live_sensor.py
 !main/iot/mock-data/README.md
 !main/iot/mock-data/telemetry-3min.jsonl
 
