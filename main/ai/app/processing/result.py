@@ -196,6 +196,18 @@ class ResultDeliveryTracker:
             self._pending = remaining
         return updates
 
+    def abandon(self, *, now_monotonic: float) -> list[DeliveryUpdate]:
+        """終了時用。ACK未確認の結果をすべて送達不明として確定する。"""
+        with self._lock:
+            updates = [
+                self._finish(
+                    pending, DeliveryState.DELIVERY_UNKNOWN, now_monotonic, "shutdown"
+                )
+                for pending in self._pending
+            ]
+            self._pending.clear()
+        return updates
+
     def pending_count(self) -> int:
         with self._lock:
             return len(self._pending)
