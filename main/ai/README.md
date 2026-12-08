@@ -126,9 +126,21 @@ main.py → core/lifespan.py が依存関係を組み立てる
 
 | Endpoint | 200の条件 |
 |---|---|
-| `/health/live` | アプリ起動中かつ入力Workerが生存 |
+| `/health/live` | アプリ起動中、入力Workerが生存し、10秒以内に進捗している（Broker切断だけでは落とさない） |
 | `/health/input` | Broker接続・SUBACK成功・入力Worker生存。受理/拒否件数、結果送信件数も返す |
-| `/health/ready` | 現在は常に503。理由は `model_compatibility_not_verified`。モデル読込状態・version・互換性未確認も返す |
+| `/health/ready` | 起動済み・致命障害なし・モデル互換性確認済み（manifestの `known_io.reproduced=true`）・MQTT接続/購読済み・Device APIが正常。未達の理由を `reasons` で返す |
+
+判定は `core/health.py` に集約し、HTTPと1秒ごとの監視タスクが同じ判定を使います。
+known_io未受領の現在は、構造smoke testが通っても `model_compatibility_not_verified` で503のままです。
+
+- 起動: `SERVER_START` → モデル・Scaler読込 → 構造smoke test（shape・dtype・有限性・確率範囲）→ MQTT開始。
+  失敗は `MODEL_LOAD_FAILED` で起動失敗。Ready/非Readyの遷移は `SERVER_READY` / `SERVER_NOT_READY`。
+- 致命障害（Worker停止・10秒無進捗・モデル障害）は `SERVER_FATAL` を記録し、SIGTERMで上限付き停止後に終了コード1で終了する。
+  正常停止しない場合は15秒後に強制終了。readinessの503だけでは終了しない。
+  モデル障害は、出力shape/dtype不一致は即時、forward例外・非有限出力等は3回連続で判定（入力Window不良は数えない）。
+  再起動は運用側に委ねる（現在のdocker-composeは `restart: "no"`）。
+- 停止: 新着受付停止 → Worker終了 → 結果のACK待ち → ログ転送終了 → MQTT切断を、全体5秒以内で行う。
+  未ACKの結果は送達不明として `RESULT_UNDELIVERED_AT_SHUTDOWN count=…` に残す。
 
 受信できることと、転倒推論できることを分けて表示します。
 `rejected_batches` はWorkerの拒否とQueue投入前の拒否の合計です。

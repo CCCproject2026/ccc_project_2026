@@ -43,6 +43,12 @@ class Settings:
     SHUTDOWN_TIMEOUT_SECONDS: ClassVar[float] = 5.0
     # 設計05 §2のACK待ち推奨値（[TBD]、T16）。合意まで内部値として扱いenv化しない。
     RESULT_ACK_TIMEOUT_SECONDS: ClassVar[float] = 5.0
+    # 設計06 §3の内部上限。性能試験の結果で調整し、外部合意値とは区別する。
+    WORKER_PROGRESS_TIMEOUT_SECONDS: ClassVar[float] = 10.0
+    MODEL_FAILURE_LIMIT: ClassVar[int] = 3
+    HEALTH_CHECK_INTERVAL_SECONDS: ClassVar[float] = 1.0
+    # 致命障害でSIGTERMを送った後、正常終了しない場合に強制終了するまでの猶予。
+    FATAL_EXIT_GRACE_SECONDS: ClassVar[float] = 15.0
 
     def __post_init__(self) -> None:
         if self.device_api_url or self.device_api_token:
