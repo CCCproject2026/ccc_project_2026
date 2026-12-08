@@ -48,7 +48,13 @@ def continuity_policy(settings: Settings) -> ContinuityPolicy:
 
 
 class InputPipeline:
-    def __init__(self, settings: Settings, inference: InferenceEngine) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        inference: InferenceEngine,
+        *,
+        server_run_id: str | None = None,
+    ) -> None:
         self.stop_requested = Event()
         self.accepted_batches = 0
         self.accepted_samples = 0
@@ -59,7 +65,8 @@ class InputPipeline:
         self.stale_results = 0
         self.inference_errors = 0
         self.last_result_published_at: datetime | None = None
-        self.server_run_id = str(uuid4())
+        # stdoutログとMQTT運用ログで同じ実行IDを使う。
+        self.server_run_id = server_run_id or str(uuid4())
         self.inference = inference
         # 送信直前の鮮度上限。未合意のため、Bufferの古さ上限が設定された場合だけ使う。
         self.result_max_age_seconds = settings.buffer_max_sample_age_seconds
