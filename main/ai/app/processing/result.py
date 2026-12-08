@@ -196,6 +196,10 @@ class ResultDeliveryTracker:
             self._pending = remaining
         return updates
 
+    def pending_count(self) -> int:
+        with self._lock:
+            return len(self._pending)
+
     def snapshot(self) -> dict[str, object]:
         with self._lock:
             return {

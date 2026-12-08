@@ -52,6 +52,8 @@ async def input_health(request: Request) -> JSONResponse:
     if runtime is None or not runtime.started:
         return JSONResponse(status_code=503, content={"status": "stopped"})
     state = runtime.pipeline.snapshot()
+    if runtime.log_forwarder is not None:
+        state["log_forwarding"] = runtime.log_forwarder.counts()
     ready = state["connected"] and state["subscribed"] and state["worker_alive"]
     return JSONResponse(
         status_code=200 if ready else 503,
