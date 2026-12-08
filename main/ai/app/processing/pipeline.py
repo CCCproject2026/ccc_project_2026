@@ -1,7 +1,7 @@
 """受信Queueを処理する単一Worker。入力検証、Window生成、推論、結果送信を担当する。"""
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from queue import Empty
 from threading import Event, Thread
 from time import monotonic
@@ -32,6 +32,21 @@ logger = logging.getLogger(__name__)
 WORKER_SHUTDOWN_RESERVE_SECONDS = 0.5
 
 
+def _seconds(value: float | None) -> timedelta | None:
+    return None if value is None else timedelta(seconds=value)
+
+
+def continuity_policy(settings: Settings) -> ContinuityPolicy:
+    """環境変数で明示された時刻境界だけをBufferへ渡す。未設定の検査は無効。"""
+    return ContinuityPolicy(
+        min_interval=_seconds(settings.buffer_min_gap_seconds),
+        max_interval=_seconds(settings.buffer_max_gap_seconds),
+        max_sample_age=_seconds(settings.buffer_max_sample_age_seconds),
+        max_future_skew=_seconds(settings.buffer_max_future_skew_seconds),
+        offline_after=_seconds(settings.offline_timeout_seconds),
+    )
+
+
 class InputPipeline:
     def __init__(self, settings: Settings, inference: InferenceEngine) -> None:
         self.stop_requested = Event()
@@ -55,12 +70,8 @@ class InputPipeline:
         # Bufferの状態もWorkerだけが変更する。
         # 時刻境界は未合意のため、明示設定された場合だけ有効化する。
         self.buffer_manager = BufferManager(
-            step=settings.window_step,
-            offline_after_seconds=settings.offline_timeout_seconds,
-            max_gap_seconds=settings.buffer_max_gap_seconds,
-            min_gap_seconds=settings.buffer_min_gap_seconds,
-            max_sample_age_seconds=settings.buffer_max_sample_age_seconds,
-            max_future_skew_seconds=settings.buffer_max_future_skew_seconds,
+            policy=continuity_policy(settings),
+            window_step=settings.window_step,
         )
         self.device_manager = (
             DeviceManager(DeviceApiClient(settings), self._reset_device)
@@ -169,14 +180,14 @@ class InputPipeline:
         now_utc = datetime.now(UTC)
         try:
             for sample in batch.samples:
-                window = self.buffer_manager.append(
+                result = self.buffer_manager.append(
                     sample,
                     generation=batch.generation,
                     now_monotonic=monotonic(),
                     now_utc=now_utc,
                 )
-                if window is not None:
-                    windows.append(window)
+                if result.window is not None:
+                    windows.append(result.window)
         except BufferCapacityError as error:
             # codeは生payloadに由来するため出力せず、安全な理由だけを返す。
             raise InvalidSensorBatch(str(error)) from None
