@@ -4,16 +4,23 @@
 // 「対応開始」で未対応のアラートが無くなったら止める（Web基本設計「アラートと対応操作」）
 // 音を止めてもアラートは消さない。
 // 音が鳴らせない状態を隠さず、画面に文字で出す（届かない・鳴らないを「異常なし」に見せない）
-import { BellOff, BellRing, Volume2 } from "lucide-react";
+// (authenticated) の layout に置くので、どの画面にいても表示される。
+// 「対応開始」はダッシュボードの一覧で行うため、他の画面では一覧へのリンクを出す。
+import { AlertTriangle, BellOff, BellRing, Volume2 } from "lucide-react";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useFallReceiverContext } from "@/features/realtime/components/FallReceiverProvider";
 import { type AlarmSound, createAlarmSound } from "../client/alarm-sound";
 
 export function AlarmSoundController() {
 	const { newAlertCount, state } = useFallReceiverContext();
-	const hasUnhandled = state.alerts.some(
+	const unhandledCount = state.alerts.filter(
 		(alert) => alert.status === "unhandled",
-	);
+	).length;
+	const hasUnhandled = unhandledCount > 0;
+	// ダッシュボード（一覧がある画面）にいるか。入所者詳細 /dashboard/[id] は一覧が無いので含めない
+	const isOnDashboard = usePathname() === "/dashboard";
 	const alarmRef = useRef<AlarmSound | null>(null);
 	// 音を鳴らせる状態か（ブラウザの自動再生の制限・OS の音声中断で変わる）
 	const [unlocked, setUnlocked] = useState(false);
@@ -90,7 +97,10 @@ export function AlarmSoundController() {
 				<p className="font-semibold">
 					新しいアラートがありますが、アラーム音を鳴らせません。ボタンを押してください
 				</p>
-				<EnableSoundButton />
+				<div className="flex flex-col gap-2 sm:flex-row">
+					<EnableSoundButton />
+					{!isOnDashboard && <AlertListLink variant="onLight" />}
+				</div>
 			</div>
 		);
 	}
@@ -106,30 +116,76 @@ export function AlarmSoundController() {
 					<BellRing aria-hidden="true" className="h-5 w-5 animate-pulse" />
 					アラーム鳴動中：転倒の可能性があります。現場を確認してください
 				</p>
-				<button
-					type="button"
-					onClick={stopAlarm}
-					className="flex items-center justify-center gap-2 rounded-lg bg-white px-4 py-2 text-sm font-bold text-red-700 hover:bg-red-50"
+				<div className="flex flex-col gap-2 sm:flex-row">
+					<button
+						type="button"
+						onClick={stopAlarm}
+						className="flex items-center justify-center gap-2 rounded-lg bg-white px-4 py-2 text-sm font-bold text-red-700 hover:bg-red-50"
+					>
+						<BellOff aria-hidden="true" className="h-4 w-4" />
+						アラームを止める
+					</button>
+					{!isOnDashboard && <AlertListLink variant="onRed" />}
+				</div>
+			</div>
+		);
+	}
+
+	// 鳴っていない時に出すもの（両方出ることもある）
+	// - 音が無効のお知らせ
+	// - 音を止めた後も未対応が残っている時の案内（ダッシュボード以外。一覧は画面に出ているため）
+	const showSoundDisabled = !unlocked;
+	const showUnhandledReminder = hasUnhandled && !isOnDashboard;
+	if (!showSoundDisabled && !showUnhandledReminder) {
+		return null;
+	}
+
+	return (
+		<>
+			{showSoundDisabled && (
+				<div className="flex flex-col gap-3 rounded-xl border border-yellow-300 bg-yellow-50 p-4 text-sm text-yellow-900 sm:flex-row sm:items-center sm:justify-between">
+					<p className="font-semibold">
+						アラーム音が無効です。ブラウザの制限のため、一度ボタンを押してください
+					</p>
+					<EnableSoundButton />
+				</div>
+			)}
+			{/*
+			  案内帯は z-30（モーダル z-50 より下）。閉じられない帯がモーダルの上に重なると、
+			  入力欄が隠れて押せなくなり、リンクで入力途中のフォームを捨ててしまうため。
+			  モーダルより手前に出すのは、すぐ止める必要がある「鳴動中」の帯（z-[60]）だけ。
+			*/}
+			{showUnhandledReminder && (
+				<div
+					role="status"
+					className="sticky top-0 z-30 flex flex-col gap-3 rounded-xl border border-red-300 bg-red-50 p-4 text-sm text-red-800 sm:flex-row sm:items-center sm:justify-between"
 				>
-					<BellOff aria-hidden="true" className="h-4 w-4" />
-					アラームを止める
-				</button>
-			</div>
-		);
-	}
+					<p className="flex items-center gap-2 font-semibold">
+						<AlertTriangle aria-hidden="true" className="h-5 w-5" />
+						未対応の転倒の可能性が {unhandledCount}件 あります
+					</p>
+					<AlertListLink variant="onLight" />
+				</div>
+			)}
+		</>
+	);
+}
 
-	if (!unlocked) {
-		return (
-			<div className="flex flex-col gap-3 rounded-xl border border-yellow-300 bg-yellow-50 p-4 text-sm text-yellow-900 sm:flex-row sm:items-center sm:justify-between">
-				<p className="font-semibold">
-					アラーム音が無効です。ブラウザの制限のため、一度ボタンを押してください
-				</p>
-				<EnableSoundButton />
-			</div>
-		);
+// ダッシュボードの一覧（「対応開始」ボタンがある所）へ移動するリンク
+function AlertListLink({ variant }: { variant: "onRed" | "onLight" }) {
+	let className =
+		"flex items-center justify-center rounded-lg px-4 py-2 text-sm font-bold";
+	if (variant === "onRed") {
+		// 赤い帯の上: 白い枠線で目立たせる
+		className += " border border-white text-white hover:bg-red-700";
+	} else {
+		className += " bg-red-600 text-white hover:bg-red-700";
 	}
-
-	return null;
+	return (
+		<Link href="/dashboard" className={className}>
+			一覧で対応する
+		</Link>
+	);
 }
 
 // クリック自体で document の listener が音を有効にする
