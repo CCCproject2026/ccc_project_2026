@@ -16,7 +16,12 @@ from app.integrations.mqtt_client import (
     MqttConnection,
     MqttSensorInput,
 )
-from app.processing.buffer import BufferCapacityError, BufferManager, SensorWindow
+from app.processing.buffer import (
+    BufferCapacityError,
+    BufferManager,
+    ContinuityPolicy,
+    SensorWindow,
+)
 from app.processing.inference import InferenceEngine
 from app.processing.result import (
     DeliveryState,
