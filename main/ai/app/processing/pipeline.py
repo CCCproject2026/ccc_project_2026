@@ -5,13 +5,13 @@ from datetime import UTC, datetime
 from queue import Empty
 from threading import Event, Thread
 from time import monotonic
-from uuid import uuid4
 
 from app.application.sensor_input import SensorInputService
 from app.core.config import Settings
 from app.domain.sensor import InvalidSensorBatch, SensorBatch
 from app.integrations.device import DeviceApiClient, DeviceManager
 from app.integrations.mqtt_client import (
+    MAX_INFLIGHT_MESSAGES,
     MAX_QUEUED_MESSAGES,
     MqttConnection,
     MqttSensorInput,
@@ -28,18 +28,18 @@ from app.processing.result import (
 
 logger = logging.getLogger(__name__)
 
+
+def _fields(**values: object) -> dict[str, dict[str, object]]:
+    """logging extra用。stdoutとMQTT運用ログの両方へ型を保って渡す。"""
+    return {"fields": values}
+
+
 # Queue待機（0.2秒）から復帰して終了するための予算を、合計5秒の内側に残す。
 WORKER_SHUTDOWN_RESERVE_SECONDS = 0.5
 
 
 class InputPipeline:
-    def __init__(
-        self,
-        settings: Settings,
-        inference: InferenceEngine,
-        *,
-        server_run_id: str | None = None,
-    ) -> None:
+    def __init__(self, settings: Settings, inference: InferenceEngine) -> None:
         self.stop_requested = Event()
         self.accepted_batches = 0
         self.accepted_samples = 0
@@ -50,8 +50,6 @@ class InputPipeline:
         self.stale_results = 0
         self.inference_errors = 0
         self.last_result_published_at: datetime | None = None
-        # stdoutログとMQTT運用ログで同じ実行IDを使う。
-        self.server_run_id = server_run_id or str(uuid4())
         self.inference = inference
         # 送信直前の鮮度上限。未合意のため、Bufferの古さ上限が設定された場合だけ使う。
         self.result_max_age_seconds = settings.buffer_max_sample_age_seconds
@@ -202,7 +200,7 @@ class InputPipeline:
         logger.info("SENSOR_BATCH_ACCEPTED samples=%d", len(batch.samples))
 
     def _process_window(self, window: SensorWindow) -> None:
-        """1つのWindowを推論し、結果と運用ログをMQTTへ送る。"""
+        """1つのWindowを推論して結果をMQTTへ送る。運用ログ転送はlogging側が行う。"""
         started = monotonic()
         try:
             prediction = self.inference.predict(window.values)
@@ -216,13 +214,13 @@ class InputPipeline:
             # 不正WindowでWorker全体を止めない。結果をnormalとして送らない。
             with self.connection.state_lock:
                 self.inference_errors += 1
-            logger.error("INFERENCE_ERROR reason=%s", type(error).__name__)
-            self._publish_log(
-                "ERROR",
+            logger.error(
                 "INFERENCE_ERROR",
-                device_code=window.device_code,
-                window_end=format_utc(window.ended_at),
-                error_code=type(error).__name__,
+                extra=_fields(
+                    device_code=window.device_code,
+                    window_end=format_utc(window.ended_at),
+                    error_code=type(error).__name__,
+                ),
             )
             return
 
@@ -243,20 +241,15 @@ class InputPipeline:
             with self.connection.state_lock:
                 self.publish_failures += 1
             logger.error(
-                "PUBLISH_ERROR result=%s state=%s error_code=%s",
-                prediction.result,
-                attempt.state,
-                attempt.error_code,
-            )
-            self._publish_log(
-                "ERROR",
                 "PUBLISH_ERROR",
-                device_code=window.device_code,
-                window_end=format_utc(window.ended_at),
-                result=prediction.result,
-                event_id=event.event_id,
-                delivery_state=str(attempt.state),
-                error_code=attempt.error_code,
+                extra=_fields(
+                    device_code=window.device_code,
+                    window_end=format_utc(window.ended_at),
+                    result=prediction.result,
+                    event_id=event.event_id,
+                    delivery_state=str(attempt.state),
+                    error_code=attempt.error_code,
+                ),
             )
             return
         # 受付時に返るのは、追跡上限から押し出された古い結果だけ。
@@ -266,31 +259,26 @@ class InputPipeline:
             self.published_results += 1
             self.last_result_published_at = datetime.now(UTC)
         logger.info(
-            "INFERENCE_SUCCESS result=%s score=%.4f duration_ms=%.1f",
-            prediction.result,
-            prediction.p_fall,
-            duration_ms,
-        )
-        self._publish_log(
-            "INFO",
             "INFERENCE_SUCCESS",
-            device_code=window.device_code,
-            window_end=format_utc(window.ended_at),
-            result=prediction.result,
-            score=prediction.p_fall,
-            duration_ms=duration_ms,
-            model_version=prediction.model_version,
+            extra=_fields(
+                device_code=window.device_code,
+                window_end=format_utc(window.ended_at),
+                result=prediction.result,
+                score=prediction.p_fall,
+                duration_ms=duration_ms,
+                model_version=prediction.model_version,
+            ),
         )
 
     def _drop_result(self, window: SensorWindow, result: str, reason: str) -> None:
-        logger.warning("RESULT_DROPPED reason=%s", reason)
-        self._publish_log(
-            "WARNING",
+        logger.warning(
             "RESULT_DROPPED",
-            device_code=window.device_code,
-            window_end=format_utc(window.ended_at),
-            result=result,
-            error_code=reason,
+            extra=_fields(
+                device_code=window.device_code,
+                window_end=format_utc(window.ended_at),
+                result=result,
+                error_code=reason,
+            ),
         )
 
     def _is_stale_result(self, window: SensorWindow) -> bool:
@@ -315,34 +303,21 @@ class InputPipeline:
             return
         # 送達不明は再Publishしない。QoS 1の再送はPahoに任せ、Webが重複を処理する。
         logger.error(
-            "PUBLISH_ERROR state=%s error_code=%s waited_ms=%.1f",
-            update.state,
-            update.error_code,
-            waited_ms,
-        )
-        self._publish_log(
-            "ERROR",
             "PUBLISH_ERROR",
-            device_code=update.event.device_code,
-            window_end=format_utc(update.event.detected_at),
-            result=update.event.result,
-            event_id=update.event.event_id,
-            delivery_state=str(update.state),
-            error_code=update.error_code,
-            duration_ms=waited_ms,
+            extra=_fields(
+                device_code=update.event.device_code,
+                window_end=format_utc(update.event.detected_at),
+                result=update.event.result,
+                event_id=update.event.event_id,
+                delivery_state=str(update.state),
+                error_code=update.error_code,
+                waited_ms=waited_ms,
+            ),
         )
 
-    def _publish_log(self, level: str, event: str, **fields: object) -> None:
-        """運用ログを別Topicへbest effortで送る。失敗しても結果送信を止めない。"""
-        record: dict[str, object] = {
-            "logged_at": format_utc(datetime.now(UTC)),
-            "level": level,
-            "event": event,
-            "message": event,
-            "server_run_id": self.server_run_id,
-        }
-        record.update(fields)
-        self.connection.publish_operation_log(record)
+    def can_forward_logs(self) -> bool:
+        """運用ログ転送の可否。結果の未ACKが詰まっている間はログを送らない。"""
+        return self.delivery.pending_count() < MAX_INFLIGHT_MESSAGES
 
     def _ensure_current_batch(self, batch: SensorBatch) -> None:
         """呼出元がstate_lockを持つ。HTTP待機前後の受付条件を共通化する。"""

@@ -108,6 +108,11 @@ main.py → core/lifespan.py が依存関係を組み立てる
   アプリのログは `"EVENT key=value"` 形式で書き、`SAFE_FIELDS` にないkeyは出力しない。例外はクラス名だけ。
   外部ライブラリの自由文は `LIBRARY_LOG` として本文を出さない。WARNING以上の反復は
   event/理由コード単位で初回＋60秒ごとの件数（`aggregated: true`）に集約する（key数上限64）。
+- 運用ログMQTT転送は `MqttLogForwarder`（logging handler）が担う。対象eventは `FORWARDED_EVENTS`
+  （INFERENCE_SUCCESS / INFERENCE_ERROR / PUBLISH_ERROR / RESULT_DROPPED）。ログを出したスレッドでは
+  有限Queue（100件）へ入れるだけで、専用スレッドがpublishする（`state_lock` 保持中のログでもデッドロックしない）。
+  転送中のログは転送しない（再帰防止）。結果の未ACKが10件以上の間はログ転送を破棄し結果送信を優先する。
+  件数は `/health/input` の `log_forwarding`。アプリのfieldは `extra={"fields": {...}}` で型を保って渡す。
 - 満杯時の全破棄は暫定方針であり、1台のバーストが他端末にも影響する。
   端末間の連続性を共有する要件は現実装にはないため、端末単位の欠落通知・Buffer resetと、
   満杯時は新着だけを拒否する方式への見直しを検討する。公平性が必要なら端末別Queue・上限も検討する。
