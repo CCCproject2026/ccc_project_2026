@@ -4,6 +4,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import torch
 
 from app.core.config import Settings
@@ -21,11 +22,32 @@ class Prediction:
     model_version: str
 
 
+class ModelFailure(Exception):
+    """モデル側の障害。入力Windowの不良（ValueError）と区別して数える。
+
+    structural=Trueは出力shape/dtype等の構造不一致で、即時に非Ready・終了の対象。
+    """
+
+    def __init__(self, code: str, *, structural: bool = False) -> None:
+        super().__init__(code)
+        self.code = code
+        self.structural = structural
+
+
 class InferenceEngine:
-    def __init__(self, model, preprocessor: WindowPreprocessor, version: str):
+    def __init__(
+        self,
+        model,
+        preprocessor: WindowPreprocessor,
+        version: str,
+        *,
+        compatibility_verified: bool = False,
+    ):
         self.model = model
         self.preprocessor = preprocessor
         self.model_version = version
+        # known_ioによる意味的互換性の確認済みか。manifestで人が確定させる値。
+        self.compatibility_verified = compatibility_verified
 
     @classmethod
     def load(cls, settings: Settings):
@@ -78,23 +100,44 @@ class InferenceEngine:
         scaler_path, scaler_hash = artifact("scaler", settings.scaler_path)
         model = load_model(model_path, expected_sha256=model_hash)
         preprocessor = WindowPreprocessor.load(scaler_path, expected_sha256=scaler_hash)
-        return cls(model, preprocessor, version)
+        known_io = manifest.get("known_io") or {}
+        return cls(
+            model,
+            preprocessor,
+            version,
+            compatibility_verified=known_io.get("reproduced") is True,
+        )
+
+    def smoke_test(self) -> None:
+        """起動時の構造確認（設計04 §3-7）。shape・dtype・有限性・確率範囲だけを見る。
+
+        静止姿勢相当の合成Windowで最後まで通す。意味的互換性の証明ではない
+        （それはknown_ioの照合で確認し、compatibility_verifiedで表す）。
+        """
+        window = np.zeros((100, 6), dtype=np.float32)
+        window[:, 2] = 1.0  # az = 1g
+        self.predict(window)
 
     def predict(self, values) -> Prediction:
         """検証済み50Hz・物理単位の100×6 Windowを受け取る。"""
+        # 前処理の失敗は入力Windowの問題（ValueError）。モデル障害とは数えない。
         tensor = self.preprocessor.transform(values)
         with torch.inference_mode():
-            output = self.model(tensor)
+            try:
+                output = self.model(tensor)
+            except Exception:
+                raise ModelFailure("model_forward_error") from None
             if (
                 not isinstance(output, torch.Tensor)
                 or tuple(output.shape) != (1, 1)
                 or output.dtype != torch.float32
-                or not torch.isfinite(output).all().item()
             ):
-                raise ValueError("model_output_invalid")
+                raise ModelFailure("model_output_structure", structural=True)
+            if not torch.isfinite(output).all().item():
+                raise ModelFailure("model_output_nonfinite")
             probability = torch.sigmoid(output)[0, 0].item()
         if not 0.0 <= probability <= 1.0:
-            raise ValueError("model_probability_invalid")
+            raise ModelFailure("model_probability_invalid")
         return Prediction(
             p_fall=probability,
             result="fall" if probability >= 0.5 else "normal",

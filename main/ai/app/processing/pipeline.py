@@ -1,17 +1,18 @@
 """受信Queueを処理する単一Worker。入力検証、Window生成、推論、結果送信を担当する。"""
 
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from queue import Empty
 from threading import Event, Thread
-from time import monotonic
-from uuid import uuid4
+from time import monotonic, sleep
 
 from app.application.sensor_input import SensorInputService
 from app.core.config import Settings
 from app.domain.sensor import InvalidSensorBatch, SensorBatch
 from app.integrations.device import DeviceApiClient, DeviceManager
 from app.integrations.mqtt_client import (
+    MAX_INFLIGHT_MESSAGES,
     MAX_QUEUED_MESSAGES,
     MqttConnection,
     MqttSensorInput,
@@ -22,7 +23,7 @@ from app.processing.buffer import (
     ContinuityPolicy,
     SensorWindow,
 )
-from app.processing.inference import InferenceEngine
+from app.processing.inference import InferenceEngine, ModelFailure
 from app.processing.result import (
     DeliveryState,
     DeliveryUpdate,
@@ -32,6 +33,12 @@ from app.processing.result import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _fields(**values: object) -> dict[str, dict[str, object]]:
+    """logging extra用。stdoutとMQTT運用ログの両方へ型を保って渡す。"""
+    return {"fields": values}
+
 
 # Queue待機（0.2秒）から復帰して終了するための予算を、合計5秒の内側に残す。
 WORKER_SHUTDOWN_RESERVE_SECONDS = 0.5
@@ -53,13 +60,7 @@ def continuity_policy(settings: Settings) -> ContinuityPolicy:
 
 
 class InputPipeline:
-    def __init__(
-        self,
-        settings: Settings,
-        inference: InferenceEngine,
-        *,
-        server_run_id: str | None = None,
-    ) -> None:
+    def __init__(self, settings: Settings, inference: InferenceEngine) -> None:
         self.stop_requested = Event()
         self.accepted_batches = 0
         self.accepted_samples = 0
@@ -69,9 +70,11 @@ class InputPipeline:
         self.publish_failures = 0
         self.stale_results = 0
         self.inference_errors = 0
+        # 障害監視用。Workerが最後に進んだ時刻と、モデル障害の連続回数。
+        self.last_progress_monotonic = monotonic()
+        self.consecutive_model_failures = 0
+        self.model_failure: str | None = None
         self.last_result_published_at: datetime | None = None
-        # stdoutログとMQTT運用ログで同じ実行IDを使う。
-        self.server_run_id = server_run_id or str(uuid4())
         self.inference = inference
         # 送信直前の鮮度上限。未合意のため、Bufferの古さ上限が設定された場合だけ使う。
         self.result_max_age_seconds = settings.buffer_max_sample_age_seconds
@@ -109,23 +112,59 @@ class InputPipeline:
         self.connection.start()
 
     def stop(self) -> None:
-        # callbackの受付を止めた後でWorkerを終了する。残りQueueは復元しない。
+        self.shutdown(deadline=monotonic() + Settings.SHUTDOWN_TIMEOUT_SECONDS)
+
+    def shutdown(
+        self,
+        *,
+        deadline: float,
+        before_disconnect: Callable[[float], None] | None = None,
+    ) -> None:
+        """設計01 §5の順に、全体をdeadlineまでの上限付きで止める。
+
+        新着受付停止 → Worker終了 → 結果のACK待ち → (ログ転送終了) → MQTT切断。
+        未ACKの結果は送達不明として件数を残す。永続outboxはない。
+        """
+        logger.info("SERVER_STOPPING")
+        self.connection.stop_accepting()
         self.stop_requested.set()
-        deadline = monotonic() + Settings.SHUTDOWN_TIMEOUT_SECONDS
-        try:
-            self.connection.stop(
-                timeout=max(
-                    0.0, deadline - monotonic() - WORKER_SHUTDOWN_RESERVE_SECONDS
-                )
+        reserve = WORKER_SHUTDOWN_RESERVE_SECONDS
+        if self.worker.ident is not None:
+            self.worker.join(timeout=max(0.0, deadline - monotonic() - 2 * reserve))
+        worker_stopped = not self.worker.is_alive()
+        if not worker_stopped:
+            logger.error("SENSOR_WORKER_STOP_TIMEOUT")
+        # Worker停止後は、このスレッドだけが送達状態を更新する。
+        while self.delivery.pending_count() and monotonic() < deadline - 2 * reserve:
+            self._poll_deliveries()
+            sleep(0.05)
+        self._poll_deliveries()
+        undelivered = self.delivery.abandon(now_monotonic=monotonic())
+        if undelivered:
+            logger.warning(
+                "RESULT_UNDELIVERED_AT_SHUTDOWN",
+                extra=_fields(count=len(undelivered)),
             )
+        if before_disconnect is not None:
+            before_disconnect(max(0.0, deadline - monotonic() - reserve))
+        try:
+            self.connection.stop(timeout=max(0.0, deadline - monotonic()))
         finally:
-            # MQTT停止が失敗してもWorker終了とQueue解放を省略しない。
-            if self.worker.ident is not None:
-                self.worker.join(timeout=max(0.0, deadline - monotonic()))
-            if self.worker.is_alive():
-                raise RuntimeError("sensor input worker did not stop")
             with self.connection.state_lock:
                 self._discard_queue(reason="shutdown")
+            logger.info(
+                "SERVER_STOPPED",
+                extra=_fields(
+                    count=len(undelivered),
+                    state="worker_stopped" if worker_stopped else "worker_timeout",
+                ),
+            )
+        if not worker_stopped:
+            raise RuntimeError("sensor input worker did not stop")
+
+    def progress_age(self, now_monotonic: float) -> float:
+        """Workerが最後に進んでからの秒数。監視スレッド・HTTPから読む。"""
+        return max(0.0, now_monotonic - self.last_progress_monotonic)
 
     def snapshot(self) -> dict:
         with self.connection.state_lock:
@@ -215,10 +254,11 @@ class InputPipeline:
         for window in windows:
             logger.info("SENSOR_WINDOW_GENERATED samples=%d", len(window.values))
             self._process_window(window)
+            self.last_progress_monotonic = monotonic()
         logger.info("SENSOR_BATCH_ACCEPTED samples=%d", len(batch.samples))
 
     def _process_window(self, window: SensorWindow) -> None:
-        """1つのWindowを推論し、結果と運用ログをMQTTへ送る。"""
+        """1つのWindowを推論して結果をMQTTへ送る。運用ログ転送はlogging側が行う。"""
         started = monotonic()
         try:
             prediction = self.inference.predict(window.values)
@@ -230,17 +270,23 @@ class InputPipeline:
             )
         except Exception as error:
             # 不正WindowでWorker全体を止めない。結果をnormalとして送らない。
+            code = (
+                error.code if isinstance(error, ModelFailure) else type(error).__name__
+            )
             with self.connection.state_lock:
                 self.inference_errors += 1
-            logger.error("INFERENCE_ERROR reason=%s", type(error).__name__)
-            self._publish_log(
-                "ERROR",
+            logger.error(
                 "INFERENCE_ERROR",
-                device_code=window.device_code,
-                window_end=format_utc(window.ended_at),
-                error_code=type(error).__name__,
+                extra=_fields(
+                    device_code=window.device_code,
+                    window_end=format_utc(window.ended_at),
+                    error_code=code,
+                ),
             )
+            if isinstance(error, ModelFailure):
+                self._record_model_failure(error)
             return
+        self.consecutive_model_failures = 0
 
         duration_ms = round((monotonic() - started) * 1000, 3)
         if not self.connection.can_publish(window.generation):
@@ -259,20 +305,15 @@ class InputPipeline:
             with self.connection.state_lock:
                 self.publish_failures += 1
             logger.error(
-                "PUBLISH_ERROR result=%s state=%s error_code=%s",
-                prediction.result,
-                attempt.state,
-                attempt.error_code,
-            )
-            self._publish_log(
-                "ERROR",
                 "PUBLISH_ERROR",
-                device_code=window.device_code,
-                window_end=format_utc(window.ended_at),
-                result=prediction.result,
-                event_id=event.event_id,
-                delivery_state=str(attempt.state),
-                error_code=attempt.error_code,
+                extra=_fields(
+                    device_code=window.device_code,
+                    window_end=format_utc(window.ended_at),
+                    result=prediction.result,
+                    event_id=event.event_id,
+                    delivery_state=str(attempt.state),
+                    error_code=attempt.error_code,
+                ),
             )
             return
         # 受付時に返るのは、追跡上限から押し出された古い結果だけ。
@@ -282,31 +323,44 @@ class InputPipeline:
             self.published_results += 1
             self.last_result_published_at = datetime.now(UTC)
         logger.info(
-            "INFERENCE_SUCCESS result=%s score=%.4f duration_ms=%.1f",
-            prediction.result,
-            prediction.p_fall,
-            duration_ms,
-        )
-        self._publish_log(
-            "INFO",
             "INFERENCE_SUCCESS",
-            device_code=window.device_code,
-            window_end=format_utc(window.ended_at),
-            result=prediction.result,
-            score=prediction.p_fall,
-            duration_ms=duration_ms,
-            model_version=prediction.model_version,
+            extra=_fields(
+                device_code=window.device_code,
+                window_end=format_utc(window.ended_at),
+                result=prediction.result,
+                score=prediction.p_fall,
+                duration_ms=duration_ms,
+                model_version=prediction.model_version,
+            ),
         )
 
+    def _record_model_failure(self, error: ModelFailure) -> None:
+        """構造不一致は即時、その他は連続上限で致命扱い（設計06 §1）。同じWindowは再推論しない。"""
+        self.consecutive_model_failures += 1
+        if self.model_failure is not None:
+            return
+        if (
+            error.structural
+            or self.consecutive_model_failures >= Settings.MODEL_FAILURE_LIMIT
+        ):
+            # 監視側がこの値を見て非Ready化・プロセス終了する。
+            self.model_failure = error.code
+            logger.critical(
+                "MODEL_FAILURE",
+                extra=_fields(
+                    error_code=error.code, count=self.consecutive_model_failures
+                ),
+            )
+
     def _drop_result(self, window: SensorWindow, result: str, reason: str) -> None:
-        logger.warning("RESULT_DROPPED reason=%s", reason)
-        self._publish_log(
-            "WARNING",
+        logger.warning(
             "RESULT_DROPPED",
-            device_code=window.device_code,
-            window_end=format_utc(window.ended_at),
-            result=result,
-            error_code=reason,
+            extra=_fields(
+                device_code=window.device_code,
+                window_end=format_utc(window.ended_at),
+                result=result,
+                error_code=reason,
+            ),
         )
 
     def _is_stale_result(self, window: SensorWindow) -> bool:
@@ -331,34 +385,21 @@ class InputPipeline:
             return
         # 送達不明は再Publishしない。QoS 1の再送はPahoに任せ、Webが重複を処理する。
         logger.error(
-            "PUBLISH_ERROR state=%s error_code=%s waited_ms=%.1f",
-            update.state,
-            update.error_code,
-            waited_ms,
-        )
-        self._publish_log(
-            "ERROR",
             "PUBLISH_ERROR",
-            device_code=update.event.device_code,
-            window_end=format_utc(update.event.detected_at),
-            result=update.event.result,
-            event_id=update.event.event_id,
-            delivery_state=str(update.state),
-            error_code=update.error_code,
-            duration_ms=waited_ms,
+            extra=_fields(
+                device_code=update.event.device_code,
+                window_end=format_utc(update.event.detected_at),
+                result=update.event.result,
+                event_id=update.event.event_id,
+                delivery_state=str(update.state),
+                error_code=update.error_code,
+                waited_ms=waited_ms,
+            ),
         )
 
-    def _publish_log(self, level: str, event: str, **fields: object) -> None:
-        """運用ログを別Topicへbest effortで送る。失敗しても結果送信を止めない。"""
-        record: dict[str, object] = {
-            "logged_at": format_utc(datetime.now(UTC)),
-            "level": level,
-            "event": event,
-            "message": event,
-            "server_run_id": self.server_run_id,
-        }
-        record.update(fields)
-        self.connection.publish_operation_log(record)
+    def can_forward_logs(self) -> bool:
+        """運用ログ転送の可否。結果の未ACKが詰まっている間はログを送らない。"""
+        return self.delivery.pending_count() < MAX_INFLIGHT_MESSAGES
 
     def _ensure_current_batch(self, batch: SensorBatch) -> None:
         """呼出元がstate_lockを持つ。HTTP待機前後の受付条件を共通化する。"""
@@ -373,6 +414,8 @@ class InputPipeline:
     def _run(self) -> None:
         try:
             while not self.stop_requested.is_set():
+                # 待機中も0.2秒ごとに進む。10秒進まなければ監視側がhangと判断する。
+                self.last_progress_monotonic = monotonic()
                 if self.device_manager is not None:
                     self.device_manager.expire()
                     self._update_device_snapshot()
