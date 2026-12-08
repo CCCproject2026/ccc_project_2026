@@ -14,7 +14,12 @@ from app.integrations.mqtt_client import MqttConnection, MqttSensorInput
 from app.processing.buffer import SensorWindow
 from app.processing.inference import Prediction
 from app.processing.pipeline import InputPipeline
-from app.processing.result import create_result_event, format_utc
+from app.processing.result import (
+    DeliveryState,
+    PublishAttempt,
+    create_result_event,
+    format_utc,
+)
 
 STARTED_AT = datetime(2026, 12, 3, 1, 0, 0, tzinfo=UTC)
 ENDED_AT = STARTED_AT + timedelta(seconds=1, milliseconds=980)
@@ -31,16 +36,21 @@ def window(device_code: str = "ESP32-001", generation: int = 3) -> SensorWindow:
 
 
 class FakePublishInfo:
-    rc = 0
+    def __init__(self, rc: int = 0) -> None:
+        self.rc = rc
+
+    def is_published(self) -> bool:
+        return False
 
 
 class FakeMqttClient:
-    def __init__(self) -> None:
+    def __init__(self, rc: int = 0) -> None:
         self.calls: list[tuple[str, bytes, int, bool]] = []
+        self.rc = rc
 
     def publish(self, topic, payload, qos=0, retain=False):
         self.calls.append((topic, payload, qos, retain))
-        return FakePublishInfo()
+        return FakePublishInfo(self.rc)
 
 
 def connection() -> tuple[MqttConnection, FakeMqttClient]:
@@ -109,7 +119,9 @@ class MqttResultPublisherTest(unittest.TestCase):
             window(), result="fall", model_version="model", score=0.9
         )
 
-        self.assertTrue(mqtt.publish_result(event.device_code, event.encode()))
+        attempt = mqtt.publish_result(event.device_code, event.encode())
+        self.assertIs(attempt.state, DeliveryState.ACCEPTED_BY_CLIENT)
+        self.assertIsNotNone(attempt.handle)
         topic, payload, qos, retain = fake.calls[0]
         self.assertEqual(topic, "fall/ESP32-001/events")
         self.assertEqual(qos, 1)
@@ -135,7 +147,8 @@ class MqttResultPublisherTest(unittest.TestCase):
         self.assertFalse(mqtt.can_publish(2))
         mqtt.connected = False
         self.assertFalse(mqtt.can_publish(3))
-        self.assertFalse(mqtt.publish_result(event.device_code, event.encode()))
+        attempt = mqtt.publish_result(event.device_code, event.encode())
+        self.assertIs(attempt.state, DeliveryState.FAILED)
         self.assertEqual(fake.calls, [])
 
 
@@ -165,7 +178,11 @@ class FakeConnection:
 
     def publish_result(self, _device_code, payload):
         self.results.append(payload)
-        return self.publish_result_value
+        if self.publish_result_value:
+            return PublishAttempt(
+                DeliveryState.ACCEPTED_BY_CLIENT, handle=FakePublishInfo()
+            )
+        return PublishAttempt(DeliveryState.FAILED, error_code="publish_rejected")
 
     def publish_operation_log(self, record):
         self.logs.append(record)
