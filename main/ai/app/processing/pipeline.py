@@ -18,6 +18,7 @@ from app.integrations.mqtt_client import (
     MqttSensorInput,
 )
 from app.processing.buffer import (
+    AppendOutcome,
     BufferCapacityError,
     BufferManager,
     ContinuityPolicy,
@@ -69,6 +70,12 @@ class InputPipeline:
         self.published_results = 0
         self.publish_failures = 0
         self.stale_results = 0
+        # Bufferの連続性検査で通常受理にならなかった点の理由別累計。時計異常・欠落を運用で検知するため。
+        self.sample_outcomes = {
+            outcome.value: 0
+            for outcome in AppendOutcome
+            if outcome is not AppendOutcome.ACCEPTED
+        }
         self.inference_errors = 0
         # 障害監視用。Workerが最後に進んだ時刻と、モデル障害の連続回数。
         self.last_progress_monotonic = monotonic()
@@ -185,6 +192,7 @@ class InputPipeline:
                 "published_results": self.published_results,
                 "publish_failures": self.publish_failures,
                 "stale_results": self.stale_results,
+                "sample_outcomes": self.sample_outcomes.copy(),
                 "result_delivery": self.delivery.snapshot(),
                 "inference_errors": self.inference_errors,
                 "last_result_published_at": (
@@ -228,6 +236,8 @@ class InputPipeline:
         with self.connection.state_lock:
             self._ensure_current_batch(batch)
         windows = []
+        outcomes: dict[str, int] = {}
+        # Device API待機の後に取得する。待機中に古くなった点はここで落ちる（鮮度再検査）。
         now_utc = datetime.now(UTC)
         try:
             for sample in batch.samples:
@@ -237,6 +247,10 @@ class InputPipeline:
                     now_monotonic=monotonic(),
                     now_utc=now_utc,
                 )
+                if result.outcome is not AppendOutcome.ACCEPTED:
+                    outcomes[result.outcome.value] = (
+                        outcomes.get(result.outcome.value, 0) + 1
+                    )
                 if result.window is not None:
                     windows.append(result.window)
         except BufferCapacityError as error:
@@ -251,6 +265,16 @@ class InputPipeline:
             self._ensure_current_batch(batch)
             self.accepted_batches += 1
             self.accepted_samples += len(batch.samples)
+            for reason, count in outcomes.items():
+                self.sample_outcomes[reason] += count
+        for reason, count in outcomes.items():
+            # 1バッチ1行に集約する。反復はlogging側でさらに60秒単位に集約される。
+            logger.warning(
+                "SENSOR_CONTINUITY_ANOMALY",
+                extra=_fields(
+                    device_code=batch.device_code, reason=reason, count=count
+                ),
+            )
         for window in windows:
             logger.info("SENSOR_WINDOW_GENERATED samples=%d", len(window.values))
             self._process_window(window)
