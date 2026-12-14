@@ -59,17 +59,62 @@ NumPyは2.x（2.3未満）、Linux/WindowsのPyTorchは公式CPU配布を使い�
 
 SisFallでの学習前処理が分かったことは、MPU6050実機の軸向きや学習分布との一致を保証しない。IoTとの照合が終わるまで互換性確認済みとはしない。
 
-## 受領後の再現手順（未実行）
+## known_io の生成と照合（ツール準備済み・提供者の実行待ち）
 
-本プロジェクトではテストの追加・実行を行わない。以下は提供者の再現結果を受け取るための手順であり、今回の実行実績ではない。
+既知入出力は、**提供者の環境で計算した値**を、こちらの配置先runtimeで再現できるかを確かめるもの。
+こちらで生成した値で照合しても自己採点になり互換性の証明にならないため、生成は提供者が行う。
 
-1. 同じ学習runの重みと学習済みScaler、配布元、model_version、双方のSHA-256を受領する。バイナリは既存のgitignoreに従い `main/ai/artifacts/sisfall_model/` へ置き、manifestに実際の相対pathを記録する。
-2. Python・PyTorch・NumPy・scikit-learn・joblibの正確なversion、CPU/GPU・OS情報を提供者から受領する。学習時CUDAと配置先CPUでの再現性を区別する。
-3. 提供者は小さな物理単位Window `(100,6)` と、同じScalerでtransformした `(100,6)`、生logit、sigmoid確率、判定を保存する。テンプレートのnullを実値で埋め、model/scaler hashと結び付ける。数値のatol/rtolは提供者の根拠とともに記録し、候補値を勝手に確定しない。
-4. 互換環境で、信頼済みScalerをjoblibで読む。学習済み統計と6特徴を確認する。提供コードどおりWindowへtransformしfloat32にした後、転置・batch軸追加で `(1,6,100)` にする。再fit、再学習、暗黙の単位換算はしない。
-5. `app.model_artifacts.loader.load_model(path, expected_sha256=...)` でモデルを読む。`torch.inference_mode()` 内でTensorを渡し、有限な `(1,1)` logitを得てsigmoidを1回適用する。
-6. 提供者は標準化後の値・logit・確率をそれぞれ合意した許容誤差で照合し、判定の一致、実行環境、実測誤差を報告する。今回はこの再現作業を実行していないため `known_io.reproduced=false` を維持する。
-7. 受領fixtureにSHA-256を付けてmanifestへ登録し、対応版の識別・軸対応・互換runtimeを埋める。全項目が確認されるまではmanifestのblocked状態を解除しない。
+| 役割 | ツール | 実行場所 |
+| --- | --- | --- |
+| 生成 | [scripts/known_io/generate_known_io.py](../scripts/known_io/generate_known_io.py) | 提供者（Kaggle等）。AI Serverのコードをimportせず、学習コードの手順を独立に書き下ろしている |
+| 照合 | [app/model_artifacts/known_io.py](../app/model_artifacts/known_io.py) | こちら（配置先と同じruntime）。起動時と同じ `InferenceEngine.load` と前処理で計算する |
+
+### 1. 提供者が生成する
+
+受領済みの `best_1dcnn_pytorch.pth` / `scaler.pkl`（manifestのSHA-256と一致するもの）を使う。再学習・再fitはしない。
+SisFallのADLとFallを最低1件ずつ渡す。合成の静止Window（重力+z）は自動で1件含まれる。
+
+```sh
+python generate_known_io.py \
+  --model best_1dcnn_pytorch.pth --scaler scaler.pkl \
+  --expected-model-sha256 a7d4589b1542302775eb6fe8734b39adb91e5da086985b000ca587d8d62f7c2f \
+  --expected-scaler-sha256 8bc81b30acf398e26d32b4ea03a09e65cf8b7386f4565211ae96914afd4bd513 \
+  --sisfall-file <SisFall>/SA01/D01_SA01_R01.txt \
+  --sisfall-file <SisFall>/SA01/F01_SA01_R01.txt \
+  --atol <値> --rtol <値> --tolerance-rationale "<根拠>" \
+  --output known_io.json
+```
+
+- 既定はCPUで期待値を計算する。GPUがあればCPUとの差を `cpu_cuda_max_abs_diff` に記録するので、許容誤差の根拠に使う。
+- `--atol/--rtol` は提供者が根拠とともに決める。省略するとnullで出力され、照合は「不完全」(終了コード2)になる。
+- `FILE:START` で50Hz換算後の開始行を指定できる。省略時、Fallは加速度ノルム最大点を中央、ADLは先頭。
+
+### 2. こちらで照合する
+
+受け取った `known_io.json` を `artifacts/fixtures/` に置き、`main/ai` で実行する。
+
+```sh
+uv run python -m app.model_artifacts.known_io artifacts/fixtures/known_io.json
+# docker（配置先runtime）で行う場合。fixturesはimageに含まれないためmountする
+docker compose run --rm -T --no-deps -v "$PWD/main/ai/artifacts/fixtures:/work:ro" \
+  --entrypoint python ai-server -m app.model_artifacts.known_io /work/known_io.json
+```
+
+Windowごとに Scaler後・logit・確率を許容誤差で、判定を完全一致で照合する。
+終了コードは 0=全件一致、1=不一致、2=fixture不完全（hash違い・許容誤差なし・形式不正）。
+不一致時は、ずれた最初の段階で原因を絞る（scaled→Scaler/特徴順、logit→重み/モデル定義、p_fall→後処理）。
+
+### 3. 結果を記録する（人がレビュー付きで行う）
+
+照合ツールはmanifestを変更しない。全件一致したら、PRで次を更新する。
+
+1. manifest `known_io` の `path`・`sha256`（ツールが表示するfixture sha256）・`atol`・`rtol` を埋め、`reproduced: true` にする。
+2. `receipt.known_io` と `runtime`（提供者runtime）を更新し、`blockers` から解消した項目を外す。
+3. 照合の出力（各Windowの最大誤差・実行runtime）をPRに貼る。
+
+`reproduced: true` で `/health/ready` の `model_compatibility_not_verified` は外れる。
+ただしknown_ioが示すのは「提供者と同じ計算ができる」ことまでで、IoT実機の単位・軸が学習データと合うことは別に確認する
+（manifest `iot_unit_and_axis_compatibility`）。
 
 ## 不足成果物と後続への影響
 

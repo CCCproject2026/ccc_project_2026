@@ -160,10 +160,13 @@
     "path": null,
     "sha256": null,
     "template": "artifacts/fixtures/known_io.template.json",
+    "format_version": 1,
+    "generator": "scripts/known_io/generate_known_io.py",
+    "verifier": "app/model_artifacts/known_io.py",
     "atol": null,
     "rtol": null,
     "reproduced": false,
-    "execution": "not_run_per_project_policy"
+    "execution": "tools_ready_awaiting_provider_fixture"
   },
   "blockers": [
     "provider_known_input_scaled_output_logit_probability",
