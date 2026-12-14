@@ -1,18 +1,45 @@
 {
+  "format_version": 1,
   "status": "template_not_a_known_fixture",
-  "model_version": null,
+  "generated_at": null,
   "model_sha256": null,
   "scaler_sha256": null,
   "window_shape": [
     100,
     6
   ],
-  "window": null,
-  "expected_scaled_window": null,
-  "expected_logit": null,
-  "expected_p_fall": null,
-  "expected_result": null,
+  "feature_order": [
+    "ax",
+    "ay",
+    "az",
+    "gx",
+    "gy",
+    "gz"
+  ],
+  "units": [
+    "g",
+    "g",
+    "g",
+    "deg/s",
+    "deg/s",
+    "deg/s"
+  ],
+  "reference_device": "cpu",
+  "threshold": 0.5,
   "atol": null,
-  "rtol": null, 
-  "provider_runtime": null
+  "rtol": null,
+  "tolerance_rationale": null,
+  "cpu_cuda_max_abs_diff": null,
+  "provider_runtime": null,
+  "cases": [
+    {
+      "name": null,
+      "source": null,
+      "window": null,
+      "expected_scaled_window": null,
+      "expected_logit": null,
+      "expected_p_fall": null,
+      "expected_result": null
+    }
+  ]
 }
