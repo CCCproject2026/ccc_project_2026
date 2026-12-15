@@ -14,6 +14,7 @@
 #define WIFI_SSID     "YOUR_WIFI_SSID"      // <-- Replace this
 #define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"  // <-- Replace this
 #define WIFI_TIMEOUT_MS 15000
+#define WIFI_RETRY_INTERVAL_MS 10000        // 起動後の再接続試行間隔（非ブロッキング）
 
 // ── MPU6050 I2C Pins (Seeed XIAO ESP32-C3) ───────────────────
 // D4 = GPIO6 (SDA), D5 = GPIO7 (SCL). XIAO ESP32-C3 の I2C 既定ピン。

@@ -32,6 +32,11 @@
 #include <time.h>
 #include "config.h"
 
+// WiFi 再接続の試行間隔。既存の config.h に未定義でもビルドできるよう既定値を置く。
+#ifndef WIFI_RETRY_INTERVAL_MS
+#define WIFI_RETRY_INTERVAL_MS 10000
+#endif
+
 // ── Global Objects ────────────────────────────────────────────
 Adafruit_MPU6050 mpu;
 AsyncWebServer server(WEB_SERVER_PORT);
@@ -80,6 +85,8 @@ static struct timeval batchStartTv      = {0, 0};
 // ── Function Prototypes ───────────────────────────────────────
 bool    initMPU6050();
 bool    connectWiFi();
+void    maintainWiFi();
+void    startNetworkServices();
 bool    connectMQTT();
 void    syncTime();
 void    readSensor();
@@ -110,14 +117,11 @@ void setup() {
     }
 
     if (!connectWiFi()) {
-        Serial.println("[WARN]  Running in Serial-only mode.");
+        Serial.printf("[WARN]  WiFi unavailable. Sampling continues; retrying every %d ms.\n",
+                      WIFI_RETRY_INTERVAL_MS);
     } else {
         syncTime();
-        setupRoutes();
-        server.begin();
-        Serial.println("[WEB]  Server started!");
-        Serial.printf("[WEB]  Dashboard: http://%s/\n", WiFi.localIP().toString().c_str());
-        Serial.printf("[WEB]  API:       http://%s/api/sensor\n", WiFi.localIP().toString().c_str());
+        startNetworkServices();
     }
 
     Serial.println("\n[READY] Reading sensor data...\n");
@@ -129,6 +133,9 @@ void setup() {
 void loop() {
     static unsigned long lastSampleTime = 0;
     unsigned long now = millis();
+
+    // Restore WiFi without blocking sensor sampling
+    maintainWiFi();
 
     // Keep MQTT connection alive; reconnect if the link drops
     // (throttled so retries never starve sensor sampling)
@@ -210,6 +217,60 @@ bool connectWiFi() {
     Serial.printf("[WiFi] IP Address: %s\n", WiFi.localIP().toString().c_str());
     Serial.printf("[WiFi] RSSI: %d dBm\n", WiFi.RSSI());
     return true;
+}
+
+// ─────────────────────────────────────────────────────────────
+//  WiFi RECONNECT (non-blocking, called every loop)
+//  起動時の接続失敗・運用中の切断の両方から復旧する。
+//  WiFi.begin() は接続完了を待たずに戻るため、50 Hz サンプリングを止めない。
+// ─────────────────────────────────────────────────────────────
+void maintainWiFi() {
+    static bool wasConnected = (WiFi.status() == WL_CONNECTED);
+    static unsigned long lastAttempt = 0;
+
+    if (WiFi.status() == WL_CONNECTED) {
+        if (!wasConnected) {
+            wasConnected = true;
+            Serial.printf("[WiFi] Reconnected. IP: %s  RSSI: %d dBm\n",
+                          WiFi.localIP().toString().c_str(), WiFi.RSSI());
+            // Non-blocking: SNTP syncs in the background. Batches carry
+            // ts=null until the clock is valid (see publishToMqtt).
+            configTime(NTP_GMT_OFFSET_SEC, NTP_DAYLIGHT_OFFSET_SEC, NTP_SERVER);
+            startNetworkServices();
+        }
+        return;
+    }
+
+    if (wasConnected) {
+        wasConnected = false;
+        // Give the driver's auto-reconnect one interval before forcing a retry.
+        lastAttempt = millis();
+        Serial.println("[WiFi] Connection lost.");
+        return;
+    }
+
+    if (lastAttempt == 0 || millis() - lastAttempt >= WIFI_RETRY_INTERVAL_MS) {
+        lastAttempt = millis();
+        Serial.println("[WiFi] Retrying connection...");
+        WiFi.disconnect();
+        WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    }
+}
+
+// ─────────────────────────────────────────────────────────────
+//  WEB SERVER START (idempotent)
+//  AsyncWebServer は一度だけ begin() する。再接続のたびに呼んでも安全。
+// ─────────────────────────────────────────────────────────────
+void startNetworkServices() {
+    static bool started = false;
+    if (started) return;
+    started = true;
+
+    setupRoutes();
+    server.begin();
+    Serial.println("[WEB]  Server started!");
+    Serial.printf("[WEB]  Dashboard: http://%s/\n", WiFi.localIP().toString().c_str());
+    Serial.printf("[WEB]  API:       http://%s/api/sensor\n", WiFi.localIP().toString().c_str());
 }
 
 // ─────────────────────────────────────────────────────────────
