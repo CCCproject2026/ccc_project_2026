@@ -10,12 +10,15 @@
 //    - Publishes 100-sample batches (2s window) to MQTT broker
 //    - MQTT LWT on status topic for online/offline detection
 //
+//  Board: Seeed Studio XIAO ESP32-C3
+//
 //  Wiring:
-//    MPU6050 VCC → ESP32 3.3V
-//    MPU6050 GND → ESP32 GND
-//    MPU6050 SDA → ESP32 GPIO 21
-//    MPU6050 SCL → ESP32 GPIO 22
-//    MPU6050 AD0 → GND (I2C addr = 0x68)
+//    MPU6050 VCC → XIAO 3V3
+//    MPU6050 GND → XIAO GND
+//    MPU6050 SDA → XIAO D4 (GPIO 6)
+//    MPU6050 SCL → XIAO D5 (GPIO 7)
+//    MPU6050 AD0 → 未接続 (GY-521 基板上で Low, I2C addr = 0x68)
+//    LiPo 1セル  → XIAO 裏面 BAT+ / BAT- パッド
 // =============================================================
 
 #include <Arduino.h>

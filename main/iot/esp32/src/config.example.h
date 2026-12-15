@@ -15,9 +15,11 @@
 #define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"  // <-- Replace this
 #define WIFI_TIMEOUT_MS 15000
 
-// ── MPU6050 I2C Pins (ESP32 default) ─────────────────────────
-#define MPU_SDA_PIN  21
-#define MPU_SCL_PIN  22
+// ── MPU6050 I2C Pins (Seeed XIAO ESP32-C3) ───────────────────
+// D4 = GPIO6 (SDA), D5 = GPIO7 (SCL). XIAO ESP32-C3 の I2C 既定ピン。
+// GPIO21 は XIAO では D6/TX、GPIO22 は ESP32-C3 に存在しない。
+#define MPU_SDA_PIN  6
+#define MPU_SCL_PIN  7
 #define MPU_I2C_ADDR 0x68
 
 // ── Sensor Sample Rate ────────────────────────────────────────
