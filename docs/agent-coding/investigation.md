@@ -15,9 +15,9 @@ Next.js App Router → features/server → Clerk認証 + DBスタッフ認可 �
 AI → HTTPS Device API → 専用Bearer認証 → Device code/status
 ```
 
-根拠: `main/ai/app/{main.py,core/lifespan.py,processing/pipeline.py,application/sensor_input.py}`、`main/ai/README.md`、`main/web/src/shared/lib/auth.ts`、`main/web/src/features/device-management/server/`。`processing/buffer.py` と `result.py` はdocstringのみ。`/health/live` はWorker生存、`/health/input` はBroker/SUBACK/Worker、`/health/ready` は常時503。受信成功は推論可能を意味しない。
+根拠: `main/ai/app/{main.py,core/lifespan.py,processing/pipeline.py,application/sensor_input.py}`、`main/ai/README.md`、`main/web/src/shared/lib/auth.ts`、`main/web/src/features/device-management/server/`。`processing/buffer.py` と `result.py` はdocstringのみ。`/health/live` はWorker生存、`/health/input` はBroker/SUBACK/Worker、`/health/ready` は常時503。受信成功は推論可能を意味しない。（調査時点の記述。その後 Buffer/Window・推論・`fall/{device_code}/events` 配信が接続され、`/health/ready` は配信条件を満たした場合だけ200を返す。現状は `PROJECT_CONTEXT.md` を参照）
 
-`main/web/src/features/dashboard/server/dashboard-service.ts` はDBから在籍者を取得し、RepeatableReadのtransactionを使用。旧READMEのSocket.io/HTTP alertを稼働済み経路とみなせない。実機Firmwareは調査したGit管理ソースになく、ESP32/MPU6050/Raspberry Piの採用実態は確定しない。
+`main/web/src/features/dashboard/server/dashboard-service.ts` はDBから在籍者を取得し、RepeatableReadのtransactionを使用。旧READMEのSocket.io/HTTP alertを稼働済み経路とみなせない。実機Firmwareは調査時点ではGit管理ソースになかった。その後 `main/iot/esp32`（Seeed XIAO ESP32-C3 + MPU6050、PlatformIO）として追加された。
 
 ## 技術とバージョン
 

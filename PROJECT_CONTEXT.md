@@ -12,23 +12,26 @@
 | --- | --- | --- |
 | Web | `main/web` | Next.js App Router。Clerk認証に加え、サーバー側でDBのスタッフ状態・権限を確認する。Prisma/PostgreSQLを利用する。 |
 | AI Server | `main/ai/app` | FastAPI。MQTTセンサーデータの検証、有限Queue、単一Worker、必要時のDevice API照会、学習済みモデル/Scalerの読込を担う。 |
-| IoT模擬送信 | `main/iot/mock-data` | 開発用の合成MQTTセンサーデータを送る。実機Firmwareはこのリポジトリでは確認できていない。 |
+| IoT Firmware | `main/iot/esp32` | Seeed XIAO ESP32-C3 + MPU6050。50Hzで取得し100点バッチを `fall/{device_id}/data` へMQTT送信する。手順は `main/iot/esp32/README.md`。 |
+| IoT模擬送信 | `main/iot/mock-data` | 実機なしで同じ形式の合成MQTTセンサーデータを送る。 |
 | Broker | `main/broker` | 開発用Mosquitto設定。匿名・非TLS設定を本番へ転用しない。 |
 | 契約・開発手順 | `docs/contracts`、`docs/development`、`docs/agent-coding` | API/MQTTの根拠、開発・検証・レビュー手順。 |
 
 ## 現行のデータフロー
 
 ```text
-IoT模擬送信
+ESP32 Firmware（main/iot/esp32）または IoT模擬送信（main/iot/mock-data）
   -> Mosquitto (`fall/{device_id}/data`)
   -> AI: Paho callback
   -> 有限Queue
   -> 単一Workerでpayload/時刻/topicを検証
   -> （`DEVICE_API_URL` と `DEVICE_API_TOKEN` を有効に設定した場合）Device APIでACTIVEを確認
-  -> 受理ログ・メトリクス
+  -> 端末別Buffer -> Window -> 前処理 -> 推論
+  -> 結果publish (`fall/{device_code}/events`, QoS1)
+  -> Web: ブラウザが `fall/+/events` を購読してアラート表示
 ```
 
-AIは起動時にモデルとScalerを読み込みます。しかし現行の `InputPipeline` は、検証済みバッチの受理が終点です。連続Buffer、Window生成、前処理、推論、結果publish、Webへの結果連携は接続されていません。したがって、MQTT受信成功は推論成功や転倒確定を意味しません。`/health/ready` は現時点で503を返します。
+AIは起動時にモデルとScalerを読み込み、Window単位で推論して結果をpublishします。`/health/ready` はBroker接続・購読・Worker・結果配信の条件を満たした場合だけ200を返し、未達時は503と理由を返します。推論結果はリスク候補であり、MQTT受信や推論の成功は転倒の確定を意味しません。
 
 Webにはダッシュボード、利用者（Elder）、デバイス、スタッフ、プロフィール、対応記録の機能があります。AI結果をWebの転倒履歴・対応記録に直接作成する経路は、現行実装として断定しません。
 
