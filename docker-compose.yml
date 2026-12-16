@@ -89,8 +89,11 @@ services:
     image: eclipse-mosquitto:2@sha256:75d6662dee52c947dc9dd9c29f1d8d7ffef78ddaf38001caa09755681e8bbc98
     container_name: ccc_mqtt_broker
     ports:
-      - "127.0.0.1:1883:1883"     # devices + AI server (bind to localhost for now; change for LAN/device testing)
-      - "127.0.0.1:9001:9001"     # browser MQTT over WebSocket (localhost-only for now)
+      # 既定はlocalhostのみ。実機ESP32をLAN/ホットスポットから接続するときだけ
+      # `MQTT_BIND_ADDRESS=0.0.0.0 docker compose up mqtt-broker` で公開する。
+      # mosquitto.confは匿名接続可のため、信頼できるネットワーク以外では公開しない。
+      - "${MQTT_BIND_ADDRESS:-127.0.0.1}:1883:1883"     # devices + AI server
+      - "${MQTT_BIND_ADDRESS:-127.0.0.1}:9001:9001"     # browser MQTT over WebSocket
     volumes:
       - ./main/broker/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
       - mqtt_data:/mosquitto/data

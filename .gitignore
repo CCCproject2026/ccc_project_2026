@@ -107,6 +107,10 @@ main/iot/mock-data/*
 !main/iot/mock-data/send_live_sensor.py
 !main/iot/mock-data/README.md
 !main/iot/mock-data/telemetry-3min.jsonl
+# ESP32 Firmwareは追跡する。Wi-Fi認証情報を含む config.h とPlatformIO生成物は除外する。
+!main/iot/esp32/
+main/iot/esp32/src/config.h
+main/iot/esp32/.pio/
 
 # TypeScript incremental build info
 *.tsbuildinfo
