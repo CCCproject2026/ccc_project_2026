@@ -29,14 +29,16 @@ Seeed Studio XIAO ESP32-C3 + MPU6050（GY-521）で加速度・角速度を取�
 ```sh
 cd main/iot/esp32
 cp src/config.example.h src/config.h
-# config.h の WIFI_SSID / WIFI_PASSWORD / MQTT_HOST / DEVICE_ID を編集する
+# config.h の WIFI_NETWORKS / DEVICE_ID を編集する
 pio run                 # ビルド
 pio run -t upload       # USB接続した端末へ書き込み
 pio device monitor      # シリアルログ（115200bps）
 ```
 
 - ESP32-C3は2.4GHz帯のWi-Fiだけに対応します。
-- `MQTT_HOST` はBrokerを動かすPCのLAN IPです。
+- `WIFI_NETWORKS` には、使うネットワークを `{SSID, パスワード, BrokerのIP}` の形で複数書けます（例：校内と自宅）。起動時は上から順に試し、切断後は再試行のたびに次のネットワークへ進みます。ステルスSSIDにも接続できます。
+- BrokerのIPは、そのネットワークでBrokerを動かすPCのLAN IPです。PCのIPはネットワークごとに違い、DHCPで変わることもあります。空文字 `""` にしたネットワークでは、MQTTへの送信を行いません。
+- 旧形式（`WIFI_SSID` / `WIFI_PASSWORD` / `MQTT_HOST`）の `config.h` も、そのままビルドできます。
 - `DEVICE_ID` はWebのデバイス管理に登録済み（ACTIVE）の端末コードにします。AIに `DEVICE_API_URL` を設定している場合、未登録・非ACTIVEの端末はDevice APIで確認した時点でバッチごと拒否されます（未設定時は入力検証のみで推論されます）。既定の `ESP32-001` はWebのseedに存在します。
 
 ## Brokerを実機から接続できるようにする

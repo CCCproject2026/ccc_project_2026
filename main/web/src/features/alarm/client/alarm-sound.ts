@@ -11,7 +11,7 @@ const TONES = [
 	{ frequency: 660, startSec: 0.35, durationSec: 0.3 },
 ];
 // 音量（0〜1）。大きすぎると驚かせるので控えめにする
-const VOLUME = 0.3;
+const VOLUME = 1;
 
 export type AlarmSound = {
 	/** 鳴らせる状態か（自動再生の制限を外せたか） */

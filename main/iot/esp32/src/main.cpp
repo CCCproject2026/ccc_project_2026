@@ -37,6 +37,26 @@
 #define WIFI_RETRY_INTERVAL_MS 10000
 #endif
 
+// ── 接続先Wi-Fiの一覧 ─────────────────────────────────────────
+// config.h の WIFI_NETWORKS に {SSID, パスワード, そのネットワークでのBroker IP} を並べる。
+// Broker（Mac）のIPはネットワークごとに違うため、SSIDと組にして持つ。
+// WiFiMulti を使わないのは、スキャン結果から選ぶ方式ではステルスSSID（校内）に
+// 接続できないため。WiFi.begin() はSSIDを指定してprobeするので非公開SSIDにも届く。
+// 旧形式の config.h（WIFI_SSID / WIFI_PASSWORD / MQTT_HOST）でもビルドできるようにする。
+struct WifiNetwork {
+    const char *ssid;
+    const char *password;
+    const char *mqttHost;
+};
+#ifdef WIFI_NETWORKS
+static const WifiNetwork kNetworks[] = WIFI_NETWORKS;
+#else
+static const WifiNetwork kNetworks[] = {{WIFI_SSID, WIFI_PASSWORD, MQTT_HOST}};
+#endif
+static const size_t kNetworkCount = sizeof(kNetworks) / sizeof(kNetworks[0]);
+// 接続中、または直近に接続を試したネットワークの添字
+static size_t currentNetwork = 0;
+
 // ── Global Objects ────────────────────────────────────────────
 Adafruit_MPU6050 mpu;
 AsyncWebServer server(WEB_SERVER_PORT);
@@ -200,23 +220,59 @@ bool initMPU6050() {
 // ─────────────────────────────────────────────────────────────
 //  WiFi CONNECTION
 // ─────────────────────────────────────────────────────────────
+// 起動時だけ使う。登録順に1つずつ試し、最初につながったものを使う。
+// まだサンプリング前なので、待ち合わせ（ブロッキング）してよい。
 bool connectWiFi() {
-    Serial.printf("[WiFi] Connecting to '%s'", WIFI_SSID);
     WiFi.mode(WIFI_STA);
-    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-    unsigned long startTime = millis();
-    while (WiFi.status() != WL_CONNECTED) {
-        if (millis() - startTime > WIFI_TIMEOUT_MS) {
-            Serial.println("\n[WiFi] Timeout!");
-            return false;
+    // 切断理由（ESP-IDF の wifi_err_reason_t）を出す。接続失敗の切り分け用。
+    // 例: 2=AUTH_EXPIRE 15=4WAY_HANDSHAKE_TIMEOUT 201=NO_AP_FOUND 202=AUTH_FAIL
+    WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
+        Serial.printf("[WiFi] Disconnect reason=%u\n", info.wifi_sta_disconnected.reason);
+    }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+    // 再接続はこのファイル（maintainWiFi）で管理する。ドライバの自動再接続を残すと、
+    // 切断直後に同じSSIDへ begin し直され、次のSSIDへの切替が
+    // "sta is connecting, cannot set config" で失敗する。
+    WiFi.setAutoReconnect(false);
+    // 同じSSIDのAPが複数ある環境（校内）では、既定の高速スキャンは最初に見つけたAPへ
+    // つなぎに行き、遠くの弱いAPを選ぶことがある。全チャネルを走査し、最も強いAPを選ぶ。
+    WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+    WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
+
+    // 診断用: 見えている登録済みSSIDと電波強度を出す（ステルスSSIDは表示されない）
+    int found = WiFi.scanNetworks();
+    for (int n = 0; n < found; n++) {
+        for (size_t i = 0; i < kNetworkCount; i++) {
+            if (WiFi.SSID(n) == kNetworks[i].ssid) {
+                Serial.printf("[WiFi] Scan: '%s' ch=%d RSSI=%d dBm\n",
+                              kNetworks[i].ssid, WiFi.channel(n), WiFi.RSSI(n));
+            }
         }
-        delay(500);
-        Serial.print(".");
     }
-    Serial.println("\n[WiFi] Connected!");
-    Serial.printf("[WiFi] IP Address: %s\n", WiFi.localIP().toString().c_str());
-    Serial.printf("[WiFi] RSSI: %d dBm\n", WiFi.RSSI());
-    return true;
+    WiFi.scanDelete();
+
+    for (size_t i = 0; i < kNetworkCount; i++) {
+        Serial.printf("[WiFi] Connecting to '%s' (%u/%u)", kNetworks[i].ssid,
+                      (unsigned)(i + 1), (unsigned)kNetworkCount);
+        WiFi.begin(kNetworks[i].ssid, kNetworks[i].password);
+        unsigned long startTime = millis();
+        while (WiFi.status() != WL_CONNECTED && millis() - startTime <= WIFI_TIMEOUT_MS) {
+            delay(500);
+            Serial.print(".");
+        }
+        if (WiFi.status() == WL_CONNECTED) {
+            currentNetwork = i;
+            Serial.printf("\n[WiFi] Connected to '%s'!\n", kNetworks[i].ssid);
+            Serial.printf("[WiFi] IP Address: %s\n", WiFi.localIP().toString().c_str());
+            Serial.printf("[WiFi] RSSI: %d dBm\n", WiFi.RSSI());
+            Serial.printf("[WiFi] MQTT broker for this network: %s\n", kNetworks[i].mqttHost);
+            return true;
+        }
+        Serial.println("\n[WiFi] Timeout!");
+        WiFi.disconnect();
+    }
+    // 次の再試行（maintainWiFi）で先頭から試すよう、最後の添字にしておく
+    currentNetwork = kNetworkCount - 1;
+    return false;
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -231,8 +287,10 @@ void maintainWiFi() {
     if (WiFi.status() == WL_CONNECTED) {
         if (!wasConnected) {
             wasConnected = true;
-            Serial.printf("[WiFi] Reconnected. IP: %s  RSSI: %d dBm\n",
-                          WiFi.localIP().toString().c_str(), WiFi.RSSI());
+            Serial.printf("[WiFi] Reconnected to '%s'. IP: %s  RSSI: %d dBm  MQTT: %s\n",
+                          kNetworks[currentNetwork].ssid,
+                          WiFi.localIP().toString().c_str(), WiFi.RSSI(),
+                          kNetworks[currentNetwork].mqttHost);
             // Non-blocking: SNTP syncs in the background. Batches carry
             // ts=null until the clock is valid (see publishToMqtt).
             configTime(NTP_GMT_OFFSET_SEC, NTP_DAYLIGHT_OFFSET_SEC, NTP_SERVER);
@@ -243,7 +301,7 @@ void maintainWiFi() {
 
     if (wasConnected) {
         wasConnected = false;
-        // Give the driver's auto-reconnect one interval before forcing a retry.
+        // ドライバの自動再接続は無効（connectWiFi 参照）。1間隔おいてから再試行する。
         lastAttempt = millis();
         Serial.println("[WiFi] Connection lost.");
         return;
@@ -251,9 +309,13 @@ void maintainWiFi() {
 
     if (lastAttempt == 0 || millis() - lastAttempt >= WIFI_RETRY_INTERVAL_MS) {
         lastAttempt = millis();
-        Serial.println("[WiFi] Retrying connection...");
+        // 試行ごとに次のネットワークへ進む（1つだけなら同じものを再試行）。
+        // 例: 校内→自宅へ移動しても、再起動せずに自宅側へつながる。
+        currentNetwork = (currentNetwork + 1) % kNetworkCount;
+        Serial.printf("[WiFi] Retrying connection to '%s'...\n",
+                      kNetworks[currentNetwork].ssid);
         WiFi.disconnect();
-        WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+        WiFi.begin(kNetworks[currentNetwork].ssid, kNetworks[currentNetwork].password);
     }
 }
 
@@ -376,7 +438,7 @@ String buildJsonResponse() {
     doc["temperature"]["value"] = serialized(String(sensorData.temperature, 2));
     doc["temperature"]["unit"]  = "°C";
 
-    doc["device"]["ssid"] = WIFI_SSID;
+    doc["device"]["ssid"] = WiFi.SSID();
     doc["device"]["ip"]   = WiFi.localIP().toString();
     doc["device"]["rssi"] = WiFi.RSSI();
 
@@ -394,12 +456,19 @@ bool connectMQTT() {
         return false;
     }
 
-    mqttClient.setServer(MQTT_HOST, MQTT_PORT);
+    // 接続中のWi-Fiに対応するBrokerを使う（ネットワークが変わると接続先も変わる）
+    const char *host = kNetworks[currentNetwork].mqttHost;
+    if (host == nullptr || host[0] == '\0') {
+        Serial.printf("[MQTT] No broker set for '%s'. Skipping.\n",
+                      kNetworks[currentNetwork].ssid);
+        return false;
+    }
+    mqttClient.setServer(host, MQTT_PORT);
 
     // Batches are ~10 KB; PubSubClient's default 256 B buffer is too small.
     mqttClient.setBufferSize(MQTT_BUFFER_SIZE);
 
-    Serial.printf("[MQTT] Connecting to broker %s:%d ...\n", MQTT_HOST, MQTT_PORT);
+    Serial.printf("[MQTT] Connecting to broker %s:%d ...\n", host, MQTT_PORT);
     bool ok;
     if (strlen(MQTT_USER) > 0) {
         ok = mqttClient.connect(DEVICE_ID, MQTT_USER, MQTT_PASS,
