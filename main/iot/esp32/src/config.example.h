@@ -11,9 +11,16 @@
 #define CONFIG_H
 
 // ── WiFi Settings ─────────────────────────────────────────────
-#define WIFI_SSID     "YOUR_WIFI_SSID"      // <-- Replace this
-#define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"  // <-- Replace this
-#define WIFI_TIMEOUT_MS 15000
+// 使うネットワークを {SSID, パスワード, そのネットワークでのBrokerのIP} で並べる。
+// 起動時は上から順に試し、切断後は再試行のたびに次のネットワークへ進む。
+// すべて 2.4GHz であること（ESP32-C3 は 5GHz 非対応）。ステルスSSIDも可。
+// BrokerのIPが空文字 "" のネットワークでは、Wi-Fiだけ接続しMQTTは送らない。
+// （旧形式の WIFI_SSID / WIFI_PASSWORD / MQTT_HOST だけを書いた config.h も引き続き使える）
+#define WIFI_NETWORKS { \
+    {"YOUR_WIFI_SSID_1", "YOUR_WIFI_PASSWORD_1", "192.168.1.50"},  /* <-- e.g. school */ \
+    {"YOUR_WIFI_SSID_2", "YOUR_WIFI_PASSWORD_2", "192.168.0.10"},  /* <-- e.g. home   */ \
+}
+#define WIFI_TIMEOUT_MS 15000               // 起動時、1ネットワークあたりの待ち時間
 #define WIFI_RETRY_INTERVAL_MS 10000        // 起動後の再接続試行間隔（非ブロッキング）
 
 // ── MPU6050 I2C Pins (Seeed XIAO ESP32-C3) ───────────────────
@@ -32,9 +39,8 @@
 #define BATCH_SIZE 100
 
 // ── MQTT Broker (Mosquitto) ───────────────────────────────────
-// Set to your broker. For local testing, use the machine running
-// Mosquitto (e.g. your PC's LAN IP). Change to EC2 IP for production.
-#define MQTT_HOST       "192.168.1.50"      // <-- Change this
+// Broker のIPは WIFI_NETWORKS 側にネットワークごとに書く。
+// For production, use the EC2 host there.
 #define MQTT_PORT       1883
 #define MQTT_USER       ""                  // empty = no auth
 #define MQTT_PASS       ""
