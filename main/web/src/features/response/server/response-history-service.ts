@@ -26,52 +26,64 @@ export async function listResponseRecords(
 	if (judgment === "fall") where = { isActualFall: true };
 	if (judgment === "false_alarm") where = { isActualFall: false };
 
-	// 件数は絞り込みに関係なく全体の内訳も出す
-	const [filteredCount, fallCount, falseAlarmCount] = await prisma.$transaction(
-		[
-			prisma.responseRecord.count({ where }),
-			prisma.responseRecord.count({ where: { isActualFall: true } }),
-			prisma.responseRecord.count({ where: { isActualFall: false } }),
-		],
-	);
+	// 集計と一覧は同じスナップショットから読み、記録追加時の件数のずれを防ぐ。
+	return prisma.$transaction(
+		async (tx) => {
+			const counts = await tx.responseRecord.groupBy({
+				by: ["isActualFall"],
+				_count: { _all: true },
+				orderBy: { isActualFall: "asc" },
+			});
+			const fallCount =
+				counts.find((row) => row.isActualFall)?._count._all ?? 0;
+			const falseAlarmCount =
+				counts.find((row) => !row.isActualFall)?._count._all ?? 0;
+			const filteredCount = {
+				all: fallCount + falseAlarmCount,
+				fall: fallCount,
+				false_alarm: falseAlarmCount,
+			}[judgment];
 
-	const pageCount = Math.max(
-		1,
-		Math.ceil(filteredCount / RESPONSE_HISTORY_PAGE_SIZE),
-	);
-	const page = Math.min(Math.max(1, requestedPage), pageCount);
+			const pageCount = Math.max(
+				1,
+				Math.ceil(filteredCount / RESPONSE_HISTORY_PAGE_SIZE),
+			);
+			const page = Math.min(Math.max(1, requestedPage), pageCount);
 
-	const records = await prisma.responseRecord.findMany({
-		where,
-		// 同じ時刻のものがあっても順番が毎回同じになるよう、id でも並べる
-		orderBy: [{ completedAt: "desc" }, { id: "desc" }],
-		skip: (page - 1) * RESPONSE_HISTORY_PAGE_SIZE,
-		take: RESPONSE_HISTORY_PAGE_SIZE,
-		select: {
-			id: true,
-			content: true,
-			isActualFall: true,
-			responseStartedAt: true,
-			completedAt: true,
-			elder: {
+			const records = await tx.responseRecord.findMany({
+				where,
+				// 同じ時刻のものがあっても順番が毎回同じになるよう、id でも並べる
+				orderBy: [{ completedAt: "desc" }, { id: "desc" }],
+				skip: (page - 1) * RESPONSE_HISTORY_PAGE_SIZE,
+				take: RESPONSE_HISTORY_PAGE_SIZE,
 				select: {
 					id: true,
-					lastName: true,
-					firstName: true,
-					roomNumber: true,
-					status: true,
+					content: true,
+					isActualFall: true,
+					responseStartedAt: true,
+					completedAt: true,
+					elder: {
+						select: {
+							id: true,
+							lastName: true,
+							firstName: true,
+							roomNumber: true,
+							status: true,
+						},
+					},
+					staff: { select: { lastName: true, firstName: true } },
 				},
-			},
-			staff: { select: { lastName: true, firstName: true } },
-		},
-	});
+			});
 
-	return {
-		records,
-		page,
-		pageCount,
-		filteredCount,
-		fallCount,
-		falseAlarmCount,
-	};
+			return {
+				records,
+				page,
+				pageCount,
+				filteredCount,
+				fallCount,
+				falseAlarmCount,
+			};
+		},
+		{ isolationLevel: "RepeatableRead" },
+	);
 }
