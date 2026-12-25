@@ -66,6 +66,7 @@ export function StaffManagementPage({
 
 	// 操作の後に、一覧を読み直す
 	async function loadList() {
+		setIsLoading(true);
 		showList(await fetchStaffList());
 	}
 
@@ -74,16 +75,9 @@ export function StaffManagementPage({
 	useEffect(() => {
 		let isClosed = false;
 		fetchStaffList().then((result) => {
-			if (isClosed) {
-				return;
+			if (!isClosed) {
+				showList(result);
 			}
-			if (result.ok) {
-				setAllStaff(result.data.staff);
-				setLoadError(null);
-			} else {
-				setLoadError(result.error.message);
-			}
-			setIsLoading(false);
 		});
 		return () => {
 			isClosed = true;
@@ -175,7 +169,10 @@ export function StaffManagementPage({
 			const resultNotice = noticeFromResult(result.data, "再招待しました");
 			setNotice({
 				type: resultNotice.type,
-				message: `${resultNotice.message}（招待一覧で確認できます）`,
+				message:
+					result.data.staff.status === "PENDING"
+						? `${resultNotice.message}（招待一覧で確認できます）`
+						: resultNotice.message,
 			});
 		} else if (result.status === 400) {
 			setFormError(result.error.message);

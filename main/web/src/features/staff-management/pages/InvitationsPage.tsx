@@ -59,6 +59,7 @@ export function InvitationsPage() {
 
 	// 操作の後に、一覧を読み直す
 	async function loadList() {
+		setIsLoading(true);
 		showList(await fetchInvitations());
 	}
 
@@ -67,16 +68,9 @@ export function InvitationsPage() {
 	useEffect(() => {
 		let isClosed = false;
 		fetchInvitations().then((result) => {
-			if (isClosed) {
-				return;
+			if (!isClosed) {
+				showList(result);
 			}
-			if (result.ok) {
-				setStaff(result.data.staff);
-				setLoadError(null);
-			} else {
-				setLoadError(result.error.message);
-			}
-			setIsLoading(false);
 		});
 		return () => {
 			isClosed = true;
@@ -170,6 +164,7 @@ export function InvitationsPage() {
 
 				<button
 					type="button"
+					disabled={isLoading || busyId !== null || isSubmitting}
 					onClick={() => {
 						setFormError(null);
 						setIsFormOpen(true);
@@ -216,7 +211,7 @@ export function InvitationsPage() {
 				open={linkTarget !== null}
 				title="既存のアカウントが見つかりました"
 				confirmLabel="権限を付与する"
-				busy={busyId !== null}
+				busy={busyId !== null || isLoading}
 				onClose={() => setLinkTarget(null)}
 				onConfirm={() => {
 					if (linkTarget !== null) {

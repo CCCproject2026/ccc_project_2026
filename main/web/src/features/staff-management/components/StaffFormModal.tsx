@@ -167,6 +167,7 @@ export function StaffFormModal(props: StaffFormModalProps) {
 			{/* 確認ダイアログを開いている間は、フォームを隠す（Esc で両方閉じないように） */}
 			<Modal
 				open={open && pendingValues === null}
+				closeDisabled={busy}
 				onClose={onClose}
 				title={title}
 				maxWidthClass="max-w-[560px]"
@@ -175,6 +176,7 @@ export function StaffFormModal(props: StaffFormModalProps) {
 						<button
 							type="button"
 							onClick={onClose}
+							disabled={busy}
 							className="px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-sm font-bold transition"
 						>
 							キャンセル

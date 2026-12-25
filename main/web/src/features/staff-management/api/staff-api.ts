@@ -49,6 +49,26 @@ async function callApi<T>(
 	}
 
 	if (response.ok) {
+		if (
+			json === null ||
+			typeof json !== "object" ||
+			!("staff" in json) ||
+			(method === "GET"
+				? !Array.isArray(json.staff)
+				: json.staff === null ||
+					typeof json.staff !== "object" ||
+					!("id" in json.staff))
+		) {
+			return {
+				ok: false,
+				status: response.status,
+				error: {
+					code: "UNKNOWN",
+					message:
+						"サーバーの応答を確認できませんでした。画面を更新して状態を確認してください",
+				},
+			};
+		}
 		return { ok: true, data: json as T };
 	}
 
