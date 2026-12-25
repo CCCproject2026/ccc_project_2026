@@ -10,7 +10,9 @@ const contentSecurityPolicyReportOnly = [
 	"font-src 'self' data:",
 	// プロフィール写真は img.clerk.com、Clerk は beacon を送る
 	"img-src 'self' data: blob: https://img.clerk.com https://*.clerk.com https://*.clerk.accounts.dev",
-	"connect-src 'self' https://*.clerk.accounts.dev https://*.clerk.com https://api.clerk.com",
+	// ws:/wss: は MQTT over WebSocket（MQTT_BROWSER_WS_URL）用。
+	// 本番ヘッダへ切り替えるときは MQTT_BROWSER_WS_URL の origin だけに絞る。
+	"connect-src 'self' https://*.clerk.accounts.dev https://*.clerk.com https://api.clerk.com ws: wss:",
 	// Clerk のサインイン・再認証などの埋め込み画面
 	"frame-src 'self' https://*.clerk.accounts.dev https://*.clerk.com",
 	"object-src 'none'",
