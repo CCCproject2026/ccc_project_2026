@@ -45,37 +45,40 @@ export const RESIDENT_HISTORY_LIMIT = 50;
 export async function getResidentActivity(elderId: string) {
 	await requireStaffPage();
 	// 3つの読み取りを1回のやり取りにまとめる（対話型トランザクションではないので時間切れにならない）
-	const [assignment, records, counts] = await prisma.$transaction([
-		// 現在有効な割当（unassignedAt が NULL）。1人に1件だけ（DB の部分一意 index）
-		prisma.deviceAssignment.findFirst({
-			where: { elderId, unassignedAt: null },
-			select: {
-				assignedAt: true,
-				device: {
-					select: { deviceCode: true, deviceName: true, status: true },
+	const [assignment, records, counts] = await prisma.$transaction(
+		[
+			// 現在有効な割当（unassignedAt が NULL）。1人に1件だけ（DB の部分一意 index）
+			prisma.deviceAssignment.findFirst({
+				where: { elderId, unassignedAt: null },
+				select: {
+					assignedAt: true,
+					device: {
+						select: { deviceCode: true, deviceName: true, status: true },
+					},
 				},
-			},
-		}),
-		prisma.responseRecord.findMany({
-			where: { elderId },
-			orderBy: { completedAt: "desc" },
-			take: RESIDENT_HISTORY_LIMIT,
-			select: {
-				id: true,
-				content: true,
-				isActualFall: true,
-				responseStartedAt: true,
-				completedAt: true,
-				staff: { select: { lastName: true, firstName: true } },
-			},
-		}),
-		prisma.responseRecord.groupBy({
-			by: ["isActualFall"],
-			where: { elderId },
-			_count: { _all: true },
-			orderBy: { isActualFall: "asc" },
-		}),
-	]);
+			}),
+			prisma.responseRecord.findMany({
+				where: { elderId },
+				orderBy: [{ completedAt: "desc" }, { id: "desc" }],
+				take: RESIDENT_HISTORY_LIMIT,
+				select: {
+					id: true,
+					content: true,
+					isActualFall: true,
+					responseStartedAt: true,
+					completedAt: true,
+					staff: { select: { lastName: true, firstName: true } },
+				},
+			}),
+			prisma.responseRecord.groupBy({
+				by: ["isActualFall"],
+				where: { elderId },
+				_count: { _all: true },
+				orderBy: { isActualFall: "asc" },
+			}),
+		],
+		{ isolationLevel: "RepeatableRead" },
+	);
 
 	let fallCount = 0;
 	let falseAlarmCount = 0;

@@ -20,6 +20,8 @@ const isPublicRoute = createRouteMatcher([
 	"/api/realtime/(.*)",
 	// 対応記録 API も handler の requireStaff で 401 / 403 を返す（理由は上と同じ）
 	"/api/response-records",
+	// 本人のプロフィール更新も handler の requireStaff で 401 / 403 を返す
+	"/api/profile",
 	// AI専用GETはhandlerでBearer認証する。その他のDevice APIは公開しない。
 	"/api/devices/by-code/([^/]+)",
 ]);

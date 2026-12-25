@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { todayInJapan } from "@/shared/lib/date";
+import { ageOnDate, isRealDate, todayInJapan } from "@/shared/lib/date";
 
 // =============================================================
 // 入力スキーマ（フォーム・API Route Handler で共有）
@@ -40,57 +40,17 @@ const personNameSchema = (label: string) =>
 
 // 生年月日（YYYY-MM-DD）。
 // 1) 形式（YYYY-MM-DD）と実在する日付かを確認し、2) 未来日・0〜130歳の範囲外を拒否する。
-// new Date("1940-02-31") は 3/2 に繰り上がってしまうため、要素が一致するかで実在を判定する。
-const DATE_OF_BIRTH_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
-
-function parseDateOfBirth(value: string): Date | null {
-	if (!DATE_OF_BIRTH_PATTERN.test(value)) return null;
-	const [year, month, day] = value.split("-").map(Number);
-	const date = new Date(Date.UTC(year, month - 1, day));
-	const isRealDate =
-		date.getUTCFullYear() === year &&
-		date.getUTCMonth() === month - 1 &&
-		date.getUTCDate() === day;
-	return isRealDate ? date : null;
-}
-
-// 誕生日を迎えたかどうかも考慮した満年齢を返す。
-function calculateAge(birth: Date, today: Date): number {
-	let age = today.getUTCFullYear() - birth.getUTCFullYear();
-	const monthDiff = today.getUTCMonth() - birth.getUTCMonth();
-	if (
-		monthDiff < 0 ||
-		(monthDiff === 0 && today.getUTCDate() < birth.getUTCDate())
-	) {
-		age -= 1;
-	}
-	return age;
-}
-
-// 日本時間の「今日」を UTC 0時の Date として返す（生年月日と日付単位で比較するため）。
-// 基準は shared/lib/date の todayInJapan() に統一する。
-// サーバーのローカル時刻（UTC）で計算すると、Docker では JST 00:00〜09:00 の間に
-// 「今日生まれ」が未来日として誤って弾かれるため。
-function todayAsCalendarDate(): Date {
-	const [year, month, day] = todayInJapan().split("-").map(Number);
-	return new Date(Date.UTC(year, month - 1, day));
-}
-
 const dateOfBirthSchema = z
 	.string()
 	.trim()
 	.min(1, "生年月日を入力してください")
-	.refine((value) => parseDateOfBirth(value) !== null, {
+	.refine(isRealDate, {
 		message: "生年月日は YYYY-MM-DD 形式の実在する日付で入力してください",
 	})
 	.refine(
 		(value) => {
-			const date = parseDateOfBirth(value);
-			if (!date) return false;
-			const today = todayAsCalendarDate();
-			return (
-				date.getTime() <= today.getTime() && calculateAge(date, today) <= 130
-			);
+			const today = todayInJapan();
+			return value <= today && ageOnDate(value, today) <= 130;
 		},
 		{
 			message: "有効な生年月日を入力してください（0〜130歳、未来日不可）",

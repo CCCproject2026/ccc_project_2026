@@ -17,7 +17,18 @@ export function noticeFromResult(
 	}
 	// 照合の結果があれば、その文を出す
 	if (data.result !== undefined) {
-		return { type: "success", message: SYNC_RESULT_MESSAGES[data.result] };
+		const completed =
+			data.result === "LINKED" ||
+			data.result === "SENT" ||
+			data.result === "ALREADY_INVITED";
+		return {
+			type: completed
+				? "success"
+				: data.result === "SEND_FAILED"
+					? "error"
+					: "info",
+			message: SYNC_RESULT_MESSAGES[data.result],
+		};
 	}
 	return { type: "success", message: defaultMessage };
 }

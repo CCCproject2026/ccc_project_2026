@@ -46,7 +46,7 @@ export function DeviceManagementPage() {
 		params.q = searchQuery;
 	}
 
-	const { data, isPending, error } = useDeviceList(params);
+	const { data, isPending, isPlaceholderData, error } = useDeviceList(params);
 	const devices = data?.data ?? [];
 	const total = data?.total ?? 0;
 	const summary = data?.summary ?? {
@@ -58,7 +58,7 @@ export function DeviceManagementPage() {
 	const totalPages = getTotalPages(total, PAGE_SIZE);
 
 	// 件数が減ったときに、空のページを表示しないように現在ページを補正する
-	if (data !== undefined) {
+	if (data !== undefined && !isPlaceholderData) {
 		const correctedPage = clampPage(page, total, PAGE_SIZE);
 		if (correctedPage !== page) {
 			setPage(correctedPage);
@@ -225,10 +225,15 @@ export function DeviceManagementPage() {
 					</p>
 				)}
 
-				<DeviceTable devices={devices} loading={isPending} />
+				{(data !== undefined || error === null) && (
+					<DeviceTable
+						devices={devices}
+						loading={isPending || isPlaceholderData}
+					/>
+				)}
 			</div>
 
-			{total > PAGE_SIZE && (
+			{!isPlaceholderData && total > PAGE_SIZE && (
 				<div className="flex items-center justify-between px-2">
 					<p className="text-sm text-gray-500">
 						{total} 件中 {(page - 1) * PAGE_SIZE + 1} 〜{" "}

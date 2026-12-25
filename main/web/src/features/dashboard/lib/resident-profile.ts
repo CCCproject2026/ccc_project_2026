@@ -1,10 +1,7 @@
-import { fromDbDate, todayInJapan } from "@/shared/lib/date";
+import { ageOnDate, fromDbDate, todayInJapan } from "@/shared/lib/date";
 
 export function residentAge(dateOfBirth: Date, now = new Date()): number {
-	const birthday = fromDbDate(dateOfBirth);
-	const today = todayInJapan(now);
-	const years = Number(today.slice(0, 4)) - Number(birthday.slice(0, 4));
-	return years - (today.slice(5) < birthday.slice(5) ? 1 : 0);
+	return ageOnDate(fromDbDate(dateOfBirth), todayInJapan(now));
 }
 
 export function dashboardPageNumber(

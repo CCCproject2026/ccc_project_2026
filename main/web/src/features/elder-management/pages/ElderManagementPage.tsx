@@ -52,7 +52,7 @@ interface ElderManagementPageProps {
 export function ElderManagementPage({ role }: ElderManagementPageProps) {
 	const canManage = role === "NURSE";
 	const [page, setPage] = useState(1);
-	const [limit] = useState(20);
+	const limit = 20;
 	const [statusFilter, setStatusFilter] = useState<ElderStatus>("ACTIVE");
 	const [searchInput, setSearchInput] = useState("");
 	// 入力しながら検索する（search-as-you-type）。300ms 入力を止めたら検索する
@@ -87,7 +87,8 @@ export function ElderManagementPage({ role }: ElderManagementPageProps) {
 		q: debouncedSearch.trim() || undefined,
 	};
 
-	const { data, isLoading, error, refetch } = useElders(params);
+	const { data, isLoading, isPlaceholderData, error, refetch } =
+		useElders(params);
 	const elders = data?.data ?? [];
 	const total = data?.total ?? 0;
 	const summary = data?.summary ?? { total: 0, active: 0, inactive: 0 };
@@ -379,7 +380,9 @@ export function ElderManagementPage({ role }: ElderManagementPageProps) {
 					onEdit={handleEditClick}
 					onDelete={handleDelete}
 					onReactivate={handleReactivate}
-					loading={isLoading}
+					loading={
+						isLoading || isPlaceholderData || searchInput !== debouncedSearch
+					}
 					error={error}
 					onRetry={() => refetch()}
 					searchQuery={debouncedSearch}

@@ -35,7 +35,7 @@ export async function listElders({ page, limit, status, q }: ElderListQuery) {
 	const [elders, total, allTotal, byStatus] = await Promise.all([
 		prisma.elder.findMany({
 			where,
-			orderBy: { createdAt: "desc" },
+			orderBy: [{ createdAt: "desc" }, { id: "desc" }],
 			skip: (page - 1) * limit,
 			take: limit,
 			select: {

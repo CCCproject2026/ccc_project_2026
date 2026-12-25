@@ -1,3 +1,4 @@
+import { formatSlashDateTime } from "@/shared/lib/date";
 import type { DeviceStatus, ElderSummary } from "../types/device.types";
 
 // 画面に表示する文字を作る関数（詳細設計 03 の8章）
@@ -27,13 +28,5 @@ export function formatDeviceStatus(status: DeviceStatus): string {
 
 // 日時を日本時間の「2026/11/18 09:05」の形にする
 export function formatDateTime(iso: string): string {
-	return new Date(iso).toLocaleString("ja-JP", {
-		timeZone: "Asia/Tokyo",
-		year: "numeric",
-		month: "2-digit",
-		day: "2-digit",
-		hour: "2-digit",
-		minute: "2-digit",
-		hourCycle: "h23",
-	});
+	return formatSlashDateTime(new Date(iso));
 }

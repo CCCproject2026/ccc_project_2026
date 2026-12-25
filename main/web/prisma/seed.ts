@@ -1,4 +1,5 @@
 import {
+	Prisma,
 	PrismaClient,
 	UserRole,
 	UserStatus,
@@ -13,68 +14,56 @@ type SeedDevice = {
 	id: string;
 	deviceName: string;
 	deviceCode: string;
+	legacyCode?: string;
 	status: DeviceStatus; // 新しく作るときだけ使う（既存の行の status は変えない）
 };
 
-// seed のデバイスを作る、または名前とコードを更新する。
-//
-// deviceCode は一意。既存のDBでは、seed 以外の行がすでに同じコードを
-// 使っていることがある（例: 画面から ESP32-001 を登録した）。
-// そのまま書き換えると一意制約で seed が失敗し、docker compose の
-// migrate サービスが失敗して web-app も起動しなくなる。
-// そのため、コードがほかの行に使われているときは、コードの書き換えだけを飛ばす。
+// 旧 seed の ID とコードが両方一致する場合だけ、新形式に移行する。
+// 画面で変更した名前・コード・状態は上書きしない。
 async function upsertSeedDevice(device: SeedDevice) {
-	// このコードを今使っている行（なければ null）
+	const existing = await prisma.device.findUnique({
+		where: { id: device.id },
+		select: { id: true, deviceCode: true },
+	});
+	if (existing !== null) {
+		if (existing.deviceCode === device.legacyCode) {
+			try {
+				await prisma.device.updateMany({
+					where: { id: device.id, deviceCode: existing.deviceCode },
+					data: { deviceCode: device.deviceCode },
+				});
+			} catch (error) {
+				if (
+					!(error instanceof Prisma.PrismaClientKnownRequestError) ||
+					error.code !== "P2002"
+				) {
+					throw error;
+				}
+				console.warn(
+					`[seed] ${device.deviceCode} は他のデバイスが使用中のため、${device.id} のコードを変更しませんでした。`,
+				);
+			}
+		}
+		return { id: existing.id };
+	}
+
 	const codeOwner = await prisma.device.findUnique({
 		where: { deviceCode: device.deviceCode },
 		select: { id: true },
 	});
-	let codeUsedByOther = false;
-	if (codeOwner !== null && codeOwner.id !== device.id) {
-		codeUsedByOther = true;
-	}
-
-	const existing = await prisma.device.findUnique({
-		where: { id: device.id },
-		select: { id: true },
-	});
-
-	// まだ行がない: 新しく作る
-	if (existing === null) {
-		if (codeUsedByOther) {
-			// コードなしでは作れない。割当などもこの行を使うので、ここで止める
-			throw new Error(
-				`${device.id} を作れません。deviceCode ${device.deviceCode} は別のデバイスが使っています。` +
-					"DBを作り直してください（pnpm prisma migrate reset）。",
-			);
-		}
-		return prisma.device.create({
-			data: {
-				id: device.id,
-				deviceName: device.deviceName,
-				deviceCode: device.deviceCode,
-				status: device.status,
-			},
-		});
-	}
-
-	// 行がある: コードがほかの行に使われていれば、名前だけを更新する
-	if (codeUsedByOther) {
-		console.warn(
-			`[seed] ${device.id} の deviceCode を ${device.deviceCode} に変更しませんでした。` +
-				"別のデバイスが使っています。",
+	if (codeOwner !== null) {
+		throw new Error(
+			`${device.id} を作れません。deviceCode ${device.deviceCode} は別のデバイスが使っています。` +
+				"DBを作り直してください（pnpm prisma migrate reset）。",
 		);
-		return prisma.device.update({
-			where: { id: device.id },
-			data: { deviceName: device.deviceName },
-		});
 	}
 
-	return prisma.device.update({
-		where: { id: device.id },
+	return prisma.device.create({
 		data: {
+			id: device.id,
 			deviceName: device.deviceName,
 			deviceCode: device.deviceCode,
+			status: device.status,
 		},
 	});
 }
@@ -86,16 +75,10 @@ async function main() {
 	//    招待中スタッフは clerkUserId が NULL を許可する。
 	// ----------------------------------------------------------------
 	// テスト用 Clerk アカウントを有効な看護師として紐付ける。
+	// 既存行は上書きしない（画面からのロール変更・名前変更を再起動で戻さないため）。
 	const nurse = await prisma.user.upsert({
 		where: { id: "user_nurse_001" },
-		update: {
-			clerkUserId: "user_3KrisCDb429DjaVmsHgaD0A5wJh",
-			email: "c250324@ccg.ac.jp",
-			firstName: "testing",
-			lastName: "nurse",
-			role: UserRole.NURSE,
-			status: UserStatus.ACTIVE,
-		},
+		update: {},
 		create: {
 			id: "user_nurse_001",
 			clerkUserId: "user_3KrisCDb429DjaVmsHgaD0A5wJh",
@@ -114,14 +97,7 @@ async function main() {
 
 	const member = await prisma.user.upsert({
 		where: { id: "user_caregiver_001" },
-		update: {
-			clerkUserId: "user_3Jcr3TjmrjKmm8nAR6GlHEoyZ3z",
-			email: "c250321@ccg.ac.jp",
-			firstName: "testing",
-			lastName: "caregiver",
-			role: UserRole.CAREGIVER,
-			status: UserStatus.ACTIVE,
-		},
+		update: {},
 		create: {
 			id: "user_caregiver_001",
 			clerkUserId: "user_3Jcr3TjmrjKmm8nAR6GlHEoyZ3z",
@@ -143,14 +119,7 @@ async function main() {
 	//   照合も取消も有効化もできない状態になってしまうため）
 	await prisma.user.upsert({
 		where: { id: "user_nurse_pending_001" },
-		update: {
-			// create と同じ値にする（再実行で別人の名前に変わらないように）
-			firstName: "win htut",
-			lastName: "oo",
-			role: UserRole.NURSE,
-			status: UserStatus.PENDING,
-			clerkUserId: null,
-		},
+		update: {},
 		create: {
 			id: "user_nurse_pending_001",
 			clerkUserId: null,
@@ -170,17 +139,12 @@ async function main() {
 	// ----------------------------------------------------------------
 	// 2. 高齢者データ
 	//    age は保存せず dateOfBirth から表示時に算出する。
-	//    status は update に入れない。再実行したときに、画面で退所・在籍に
-	//    戻した状態を上書きして、割当と矛盾させないため
-	//    （例: 退所済みなのに有効な割当がある）。
+	//    update は空にして、画面で変更した名前・部屋番号・在籍状態を
+	//    再起動で上書きしない（例: 退所済みを ACTIVE に戻さない）。
 	// ----------------------------------------------------------------
 	const elderTaro = await prisma.elder.upsert({
 		where: { id: "elderly_001" },
-		update: {
-			firstName: "一郎",
-			lastName: "田中",
-			roomNumber: "301",
-		},
+		update: {},
 		create: {
 			id: "elderly_001",
 			firstName: "一郎",
@@ -194,11 +158,7 @@ async function main() {
 
 	const elderMiyako = await prisma.elder.upsert({
 		where: { id: "elderly_002" },
-		update: {
-			firstName: "美咲",
-			lastName: "鈴木",
-			roomNumber: "302",
-		},
+		update: {},
 		create: {
 			id: "elderly_002",
 			firstName: "美咲",
@@ -212,11 +172,7 @@ async function main() {
 
 	const elderKenji = await prisma.elder.upsert({
 		where: { id: "elderly_003" },
-		update: {
-			firstName: "健二",
-			lastName: "小林",
-			roomNumber: "305",
-		},
+		update: {},
 		create: {
 			id: "elderly_003",
 			firstName: "健二",
@@ -231,11 +187,7 @@ async function main() {
 	// 退所済み。過去データは保持し status のみ変更する。
 	await prisma.elder.upsert({
 		where: { id: "elderly_004" },
-		update: {
-			firstName: "恵子",
-			lastName: "渡辺",
-			roomNumber: "308",
-		},
+		update: {},
 		create: {
 			id: "elderly_004",
 			firstName: "恵子",
@@ -251,11 +203,7 @@ async function main() {
 	// デバイス管理の「割当」で候補（assignable-elders）に出ることを確認するため
 	await prisma.elder.upsert({
 		where: { id: "elderly_005" },
-		update: {
-			firstName: "和子",
-			lastName: "佐藤",
-			roomNumber: "310",
-		},
+		update: {},
 		create: {
 			id: "elderly_005",
 			firstName: "和子",
@@ -274,13 +222,13 @@ async function main() {
 	//    deviceCode は「ESP32-001」の形式にする（DEVICE_CODE_PATTERN）。
 	//    この形式でないと、画面の編集で入力エラーになり、
 	//    AI Server の照会（by-code）でも未登録（404）として扱われる。
-	//    status は update に入れない（理由は高齢者と同じ。
-	//    例: 割当中のデバイスを INACTIVE に戻してしまう）。
+	//    既存行は旧 seed のコードのみ移行し、名前や状態は変更しない。
 	// ----------------------------------------------------------------
 	const device1 = await upsertSeedDevice({
 		id: "device_001",
 		deviceName: "センサーA-001",
 		deviceCode: "ESP32-001",
+		legacyCode: "B8:27:EB:11:22:01",
 		status: DeviceStatus.ACTIVE,
 	});
 
@@ -288,6 +236,7 @@ async function main() {
 		id: "device_002",
 		deviceName: "センサーA-002",
 		deviceCode: "ESP32-002",
+		legacyCode: "B8:27:EB:11:22:02",
 		status: DeviceStatus.ACTIVE,
 	});
 
@@ -295,6 +244,7 @@ async function main() {
 		id: "device_003",
 		deviceName: "センサーA-003",
 		deviceCode: "ESP32-003",
+		legacyCode: "B8:27:EB:11:22:03",
 		status: DeviceStatus.ACTIVE,
 	});
 
@@ -303,6 +253,7 @@ async function main() {
 		id: "device_004",
 		deviceName: "センサーA-004",
 		deviceCode: "ESP32-004",
+		legacyCode: "B8:27:EB:11:22:04",
 		status: DeviceStatus.INACTIVE,
 	});
 
@@ -388,7 +339,7 @@ async function main() {
 	// 例1: 看護師が駆けつけ、本当に転倒していたケース
 	await prisma.responseRecord.upsert({
 		where: { id: "record_001" },
-		update: { isActualFall: true, staffId: nurse.id },
+		update: {},
 		create: {
 			id: "record_001",
 			elderId: elderTaro.id,
@@ -404,7 +355,7 @@ async function main() {
 	// 例2: 介護士が確認し、誤検知だったケース（isActualFall が false）
 	await prisma.responseRecord.upsert({
 		where: { id: "record_002" },
-		update: { isActualFall: false, staffId: member.id },
+		update: {},
 		create: {
 			id: "record_002",
 			elderId: elderKenji.id,

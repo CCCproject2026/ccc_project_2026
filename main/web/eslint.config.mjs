@@ -1,9 +1,23 @@
-import { defineConfig } from "eslint/config";
-import nextCoreWebVitals from "eslint-config-next/core-web-vitals";
-import nextTypescript from "eslint-config-next/typescript";
+import { FlatCompat } from "@eslint/eslintrc";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 
-export default defineConfig([
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
+
+// eslint-config-next 15 は eslintrc 形式なので FlatCompat で読み込む
+const compat = new FlatCompat({ baseDirectory: __dirname });
+
+export default [
 	{
-		extends: [...nextCoreWebVitals, ...nextTypescript],
+		ignores: [
+			"node_modules/**",
+			".next/**",
+			".open-next/**",
+			"build/**",
+			"dist/**",
+			".wrangler/**",
+		],
 	},
-]);
+	...compat.extends("next/core-web-vitals", "next/typescript"),
+];

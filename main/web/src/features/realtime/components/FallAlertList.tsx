@@ -47,7 +47,7 @@ export function FallAlertList() {
 	);
 
 	const handleSaved = useCallback(
-		(alertId: string) => {
+		(alertId: string, outcome: "saved" | "already_saved") => {
 			completeAlert(alertId);
 			setRecordingAlertId(null);
 			setDrafts((prev) => {
@@ -55,7 +55,11 @@ export function FallAlertList() {
 				delete next[alertId];
 				return next;
 			});
-			setSavedMessage("対応記録を保存しました");
+			setSavedMessage(
+				outcome === "already_saved"
+					? "このアラートの対応記録はすでに保存されています"
+					: "対応記録を保存しました",
+			);
 		},
 		[completeAlert],
 	);
@@ -91,9 +95,11 @@ export function FallAlertList() {
 					>
 						<div>
 							<p className="font-bold text-gray-900">
-								{alert.elder === null
-									? `未割当の機器（${alert.deviceCode}）`
-									: `${alert.elder.name}（${alert.elder.room}）`}
+								{alert.elder === undefined
+									? `割当情報を取得できませんでした（${alert.deviceCode}）`
+									: alert.elder === null
+										? `未割当の機器（${alert.deviceCode}）`
+										: `${alert.elder.name}（${alert.elder.room}）`}
 								{alert.status === "in_progress" ? (
 									<span className="ml-2 rounded-full bg-blue-100 px-2 py-0.5 text-xs font-bold text-blue-800">
 										対応中

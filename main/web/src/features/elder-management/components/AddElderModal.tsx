@@ -5,6 +5,7 @@ import { useEffect } from "react";
 import { useForm } from "react-hook-form";
 import { HiOutlineChevronDown } from "react-icons/hi2";
 import type { Elder } from "@/features/elder-management/types/elder.types";
+import { todayInJapan } from "@/shared/lib/date";
 import { FormField } from "@/shared/ui/FormField";
 import { FormModal } from "@/shared/ui/FormModal";
 import {
@@ -141,7 +142,7 @@ export const AddElderModal = ({
 					type="date"
 					{...register("dateOfBirth")}
 					className="w-full h-10 px-3 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-violet-500 focus:border-violet-500"
-					max={new Date().toISOString().split("T")[0]}
+					max={todayInJapan()}
 				/>
 			</FormField>
 

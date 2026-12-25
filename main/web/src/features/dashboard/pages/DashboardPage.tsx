@@ -7,6 +7,7 @@ import { StatCard } from "@/shared/ui/StatCard";
 
 export async function DashboardPage({ page = 1 }: { page?: number }) {
 	const data = await getDashboardPeople(page);
+	const pageQuery = data.page > 1 ? `?page=${data.page}` : "";
 	const residents = data.residents.map((resident) => ({
 		id: resident.id,
 		name: `${resident.lastName} ${resident.firstName}`.trim() || "氏名未登録",
@@ -52,9 +53,8 @@ export async function DashboardPage({ page = 1 }: { page?: number }) {
 				<ul className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 gap-4">
 					{residents.map((resident) => (
 						<li key={resident.id} className="min-w-0 w-full">
-							{/* 3. Wrap the card with Link using the dynamic ID path */}
 							<Link
-								href={`/dashboard/${resident.id}`}
+								href={`/dashboard/${encodeURIComponent(resident.id)}${pageQuery}`}
 								className="block transition-transform hover:scale-[1.01] active:scale-[0.99]"
 							>
 								<ResidentCard {...resident} />

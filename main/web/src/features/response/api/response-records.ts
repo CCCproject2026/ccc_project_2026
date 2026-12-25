@@ -19,7 +19,7 @@ export class ResponseRecordApiError extends Error {
 
 export async function postResponseRecord(
 	input: ResponseRecordCreateInput,
-): Promise<{ id: string; completedAt: string }> {
+): Promise<"saved" | "already_saved"> {
 	let response: Response;
 	try {
 		response = await fetch("/api/response-records", {
@@ -39,7 +39,17 @@ export async function postResponseRecord(
 	if (!response.ok) {
 		const body = (await response.json().catch(() => null)) as {
 			message?: unknown;
+			code?: unknown;
+			fallEventKey?: unknown;
 		} | null;
+		if (
+			response.status === 409 &&
+			body?.code === "DUPLICATE" &&
+			input.fallEventKey !== undefined &&
+			body.fallEventKey === input.fallEventKey
+		) {
+			return "already_saved";
+		}
 		let message = "保存できませんでした。もう一度保存してください";
 		if (response.status === 401) {
 			message = "ログインしてください";
@@ -48,5 +58,8 @@ export async function postResponseRecord(
 		}
 		throw new ResponseRecordApiError(response.status, message);
 	}
-	return response.json();
+	if (response.status !== 201) {
+		throw new ResponseRecordApiError(response.status, UNKNOWN_RESULT_MESSAGE);
+	}
+	return "saved";
 }
