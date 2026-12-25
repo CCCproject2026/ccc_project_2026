@@ -84,13 +84,13 @@ function ClerkLoginForm() {
 
 			if (result.status === "complete") {
 				await setActive({ session: result.createdSessionId });
-				router.push("/dashboard");
+				router.replace("/dashboard");
 				return;
 			}
 
 			if (result.status === "needs_second_factor") {
 				setErrorMessage(
-					"This account requires an additional verification step (2FA).",
+					"このアカウントには追加の認証が必要です。管理者に連絡してください。",
 				);
 				return;
 			}

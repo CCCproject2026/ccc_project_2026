@@ -142,7 +142,7 @@ export function SetPasswordForm({ ticket }: SetPasswordFormProps) {
 				// setActive で isSignedIn が true になる前に、印を付けておく
 				hasCreatedSessionRef.current = true;
 				await setActive({ session: result.createdSessionId });
-				router.push("/dashboard");
+				router.replace("/dashboard");
 				return;
 			}
 
