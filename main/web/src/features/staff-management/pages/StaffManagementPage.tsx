@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { HiOutlinePlus } from "react-icons/hi2";
 import {
 	type ApiResult,
@@ -54,7 +54,7 @@ export function StaffManagementPage({
 	const [formError, setFormError] = useState<string | null>(null);
 
 	// 一覧を読み込んだ結果を画面に反映する
-	function showList(result: ApiResult<{ staff: StaffItem[] }>) {
+	const showList = useCallback((result: ApiResult<{ staff: StaffItem[] }>) => {
 		if (result.ok) {
 			setAllStaff(result.data.staff);
 			setLoadError(null);
@@ -62,7 +62,7 @@ export function StaffManagementPage({
 			setLoadError(result.error.message);
 		}
 		setIsLoading(false);
-	}
+	}, []);
 
 	// 操作の後に、一覧を読み直す
 	async function loadList() {
@@ -82,7 +82,7 @@ export function StaffManagementPage({
 		return () => {
 			isClosed = true;
 		};
-	}, []);
+	}, [showList]);
 
 	// タブで表示するスタッフを分ける
 	const activeStaff: StaffItem[] = [];

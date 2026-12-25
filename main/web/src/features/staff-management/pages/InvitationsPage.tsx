@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { HiOutlineArrowLeft, HiOutlinePlus } from "react-icons/hi2";
 import {
 	type ApiResult,
@@ -47,7 +47,7 @@ export function InvitationsPage() {
 	const [cancelTarget, setCancelTarget] = useState<StaffItem | null>(null);
 
 	// 一覧を読み込んだ結果を画面に反映する
-	function showList(result: ApiResult<{ staff: StaffItem[] }>) {
+	const showList = useCallback((result: ApiResult<{ staff: StaffItem[] }>) => {
 		if (result.ok) {
 			setStaff(result.data.staff);
 			setLoadError(null);
@@ -55,7 +55,7 @@ export function InvitationsPage() {
 			setLoadError(result.error.message);
 		}
 		setIsLoading(false);
-	}
+	}, []);
 
 	// 操作の後に、一覧を読み直す
 	async function loadList() {
@@ -75,7 +75,7 @@ export function InvitationsPage() {
 		return () => {
 			isClosed = true;
 		};
-	}, []);
+	}, [showList]);
 
 	// 照合・招待が成功したときの表示
 	// 既存アカウントが見つかったら、紐付けの確認ダイアログを開く
