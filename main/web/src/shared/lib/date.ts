@@ -19,11 +19,33 @@ export function isRealDate(value: string): boolean {
 	return dateText === value;
 }
 
+// 区切り文字や年月日の並びは環境によって異なるので、各項目を個別に取り出す。
+const japanFormatter = new Intl.DateTimeFormat("ja-JP", {
+	timeZone: "Asia/Tokyo",
+	year: "numeric",
+	month: "2-digit",
+	day: "2-digit",
+	hour: "2-digit",
+	minute: "2-digit",
+	hourCycle: "h23",
+});
+
+function japanDateParts(value: Date) {
+	return Object.fromEntries(
+		japanFormatter.formatToParts(value).map(({ type, value }) => [type, value]),
+	);
+}
+
 // 日本時間の「今日」を "YYYY-MM-DD" で返す
-// （サーバーは UTC で動くことが多いので、時差を考えて日本時間で計算する）
 export function todayInJapan(now: Date = new Date()): string {
-	// "en-CA" は日付を "2026-10-13" の形で出してくれる
-	return now.toLocaleDateString("en-CA", { timeZone: "Asia/Tokyo" });
+	const { year, month, day } = japanDateParts(now);
+	return `${year}-${month}-${day}`;
+}
+
+// YYYY-MM-DD 形式の日付同士で、誕生日を迎えたかどうかも考慮する。
+export function ageOnDate(birthday: string, today: string): number {
+	const years = Number(today.slice(0, 4)) - Number(birthday.slice(0, 4));
+	return years - (today.slice(5) < birthday.slice(5) ? 1 : 0);
 }
 
 // "YYYY-MM-DD" を DB に保存する Date に変換する
@@ -58,37 +80,12 @@ export function formatDuration(start: Date, end: Date): string {
 
 // 日時を、日本時間の「2026/10/28 14:05」の形にする（表など、幅の狭い場所に表示する用）
 export function formatSlashDateTime(value: Date): string {
-	// "en-CA" + hourCycle h23 で "2026-10-28, 14:05" の形になる
-	const text = value.toLocaleString("en-CA", {
-		timeZone: "Asia/Tokyo",
-		year: "numeric",
-		month: "2-digit",
-		day: "2-digit",
-		hour: "2-digit",
-		minute: "2-digit",
-		hourCycle: "h23",
-	});
-	const [datePart, timePart] = text.split(", ");
-	return `${datePart.replaceAll("-", "/")} ${timePart}`;
+	const { year, month, day, hour, minute } = japanDateParts(value);
+	return `${year}/${month}/${day} ${hour}:${minute}`;
 }
 
-// 日時（DB の Timestamptz など）を、日本時間の「2026年10月28日 14:05」の形にする（画面に表示する用）
-// サーバーは UTC で動くことが多いので、timeZone で日本時間を指定する
+// 日時を日本時間の「2026年10月28日 14:05」の形にする
 export function formatJapaneseDateTime(value: Date): string {
-	// "en-CA" + hourCycle h23 で "2026-10-28, 14:05" の形になる
-	const text = value.toLocaleString("en-CA", {
-		timeZone: "Asia/Tokyo",
-		year: "numeric",
-		month: "2-digit",
-		day: "2-digit",
-		hour: "2-digit",
-		minute: "2-digit",
-		hourCycle: "h23",
-	});
-	const [datePart, timePart] = text.split(", ");
-	const parts = datePart.split("-");
-	const year = Number(parts[0]);
-	const month = Number(parts[1]);
-	const day = Number(parts[2]);
-	return `${year}年${month}月${day}日 ${timePart}`;
+	const { year, month, day, hour, minute } = japanDateParts(value);
+	return `${year}年${Number(month)}月${Number(day)}日 ${hour}:${minute}`;
 }
