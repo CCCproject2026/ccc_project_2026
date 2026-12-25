@@ -11,7 +11,7 @@ permissions:
 # 同じブランチ・PRへの連続 push で同じチェックが重複して走らないようにする
 # （push は main のみ。feature ブランチは PR のイベントだけで 1 回動く）
 concurrency:
-  group: lint-${{ github.head_ref || github.ref }}
+  group: lint-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

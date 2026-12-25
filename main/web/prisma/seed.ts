@@ -1,4 +1,5 @@
 import {
+	Prisma,
 	PrismaClient,
 	UserRole,
 	UserStatus,
@@ -13,19 +14,37 @@ type SeedDevice = {
 	id: string;
 	deviceName: string;
 	deviceCode: string;
+	legacyCode?: string;
 	status: DeviceStatus; // 新しく作るときだけ使う（既存の行の status は変えない）
 };
 
-// seed のデバイスを作る。既存の行は変更しない。
-// 起動のたびに seed が走るため、画面で付けた名前やコードの変更を上書きしない。
-// 新しく作るときだけ一意制約（deviceCode）を確認する。
+// 旧 seed の ID とコードが両方一致する場合だけ、新形式に移行する。
+// 画面で変更した名前・コード・状態は上書きしない。
 async function upsertSeedDevice(device: SeedDevice) {
 	const existing = await prisma.device.findUnique({
 		where: { id: device.id },
-		select: { id: true },
+		select: { id: true, deviceCode: true },
 	});
 	if (existing !== null) {
-		return existing;
+		if (existing.deviceCode === device.legacyCode) {
+			try {
+				await prisma.device.updateMany({
+					where: { id: device.id, deviceCode: existing.deviceCode },
+					data: { deviceCode: device.deviceCode },
+				});
+			} catch (error) {
+				if (
+					!(error instanceof Prisma.PrismaClientKnownRequestError) ||
+					error.code !== "P2002"
+				) {
+					throw error;
+				}
+				console.warn(
+					`[seed] ${device.deviceCode} は他のデバイスが使用中のため、${device.id} のコードを変更しませんでした。`,
+				);
+			}
+		}
+		return { id: existing.id };
 	}
 
 	const codeOwner = await prisma.device.findUnique({
@@ -203,13 +222,13 @@ async function main() {
 	//    deviceCode は「ESP32-001」の形式にする（DEVICE_CODE_PATTERN）。
 	//    この形式でないと、画面の編集で入力エラーになり、
 	//    AI Server の照会（by-code）でも未登録（404）として扱われる。
-	//    既存行は変更しない（高齢者と同じ理由。割当中のデバイスを
-	//    INACTIVE に戻したり、画面で付けた名前を上書きしたりしない）。
+	//    既存行は旧 seed のコードのみ移行し、名前や状態は変更しない。
 	// ----------------------------------------------------------------
 	const device1 = await upsertSeedDevice({
 		id: "device_001",
 		deviceName: "センサーA-001",
 		deviceCode: "ESP32-001",
+		legacyCode: "B8:27:EB:11:22:01",
 		status: DeviceStatus.ACTIVE,
 	});
 
@@ -217,6 +236,7 @@ async function main() {
 		id: "device_002",
 		deviceName: "センサーA-002",
 		deviceCode: "ESP32-002",
+		legacyCode: "B8:27:EB:11:22:02",
 		status: DeviceStatus.ACTIVE,
 	});
 
@@ -224,6 +244,7 @@ async function main() {
 		id: "device_003",
 		deviceName: "センサーA-003",
 		deviceCode: "ESP32-003",
+		legacyCode: "B8:27:EB:11:22:03",
 		status: DeviceStatus.ACTIVE,
 	});
 
@@ -232,6 +253,7 @@ async function main() {
 		id: "device_004",
 		deviceName: "センサーA-004",
 		deviceCode: "ESP32-004",
+		legacyCode: "B8:27:EB:11:22:04",
 		status: DeviceStatus.INACTIVE,
 	});
 
