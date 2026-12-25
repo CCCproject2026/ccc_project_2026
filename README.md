@@ -6,172 +6,182 @@
 
 開発Taskの準備: [開発手順](docs/development/workflow.md) · [設計Template](docs/templates/README.md) · [自動化の構成・導入](docs/automation/README.md)
 
-This system detects falls and posture deterioration in elderly individuals in real time using IoT sensors and a deep learning CNN model. When a fall is detected, an instant alert is pushed to a nurse dashboard via WebSocket.
-The architecture is designed to **minimize processing overhead and communication latency** by connecting components directly:
+This system detects falls and posture deterioration in elderly individuals in real time using IoT sensors and a deep learning CNN model. When a fall is detected, an instant alert is pushed to the nurse dashboard through MQTT over WebSocket.
+
+The architecture minimizes processing overhead and communication latency by keeping the device lightweight and decoupling components through an MQTT broker:
 
 ```
-IoT Device → AI Inference Server (FastAPI) → Web App (Next.js) → Nurse Dashboard
+IoT Device (ESP32-C3) → MQTT Broker → AI Inference Server (FastAPI) → MQTT Broker → Web App (Next.js) → Nurse Dashboard
 ```
 
 > Created: 2026-05-23 | Version: V1.0
 
 ## Team
 
-| Name | Role | Responsibilities
-
-| **Kyi Pyar Hlaing** | PM + Web Developer | Next.js dashboard, API integration, GitHub management
-| **Kyaw Htin Hein** | AI Lead | PyTorch CNN model,API inference server, dataset processing , AWS deploy,
-| **Win Htut Oo** | IoT Engineer | Raspberry Pi Zero 2W, MPU6050 sensor, HTTP pipeline , AWS deploy
+| Name | Role | Responsibilities |
+| --- | --- | --- |
+| **Kyi Pyar Hlaing** | PM + Web Developer | Next.js dashboard, API integration, GitHub management |
+| **Kyaw Htin Hein** | AI Lead | PyTorch CNN model, API inference server, dataset processing, AWS deploy |
+| **Win Htut Oo** | IoT Engineer | ESP32-C3 firmware, MPU6050 sensor, MQTT pipeline, AWS deploy |
 
 ## System Architecture
 
 ### Data Flow Diagram
 
 ```
-+----------------------------------+
-|        IoT Device (Input)        |       +------------------------------------+
-|  - Raspberry Pi Zero 2W  --------+-----> | COMMENT: Looking for an alternative|
-|  - MPU6050 (3-Axis IMU)          |       | that is more comfortable / compact |
-+----------------------------------+       | for daily wearable use.            |
-                                           +------------------------------------+
-                │
-                │ ① センサーデータ送信 (HTTP POST / JSON)
-                ▼
-+----------------------------------+
-|  AI Inference Server (FastAPI)   |
-|  - 受信データのバッファリング    |
-|  - Matplotlib による画像化処理   |
-|  - CNN モデルによる転倒推論      |
-+----------------------------------+
-                │
-                │ ② 判定結果転送 (HTTP POST / JSON)
-                ▼
-+----------------------------------+
-|   Web Application (Next.js API)  |
-|  - アラートエンドポイント        |
-|  - Socket.io (WebSocket) サーバー|
-+----------------------------------+
-                │
-                │ ③ リアルタイム通知 (WebSocket Push)
-                ▼
-+----------------------------------+
-|    管理画面 (Frontend / Browser) |
-|  - JavaScript アラーム音声再生   |
-|  - 画面の警告表示切り替え        |
-+----------------------------------+
++------------------------------------+
+| IoT Device (ESP32-C3 + MPU6050)    |
+|  - 50 Hz samples, EMA smoothing    |
+|  - 100-sample batch (2 s)          |
+|  - MQTT publish                    |
++-----------------+------------------+
+                  |
+                  | fall/{DEVICE_ID}/data (QoS 0)
+                  v
++------------------------------------+
+| MQTT Broker (Mosquitto)            |
+|  - 1883: TCP (devices, AI server)  |
+|  - 9001: WebSocket (browser)       |
++----+--------------------------+----+
+     | fall/+/data              | fall/+/events (QoS 1)
+     v                          v
++---------------------------+  +-----------------------------------+
+| AI Inference Server       |  | Browser (Nurse Dashboard)         |
+| FastAPI + PyTorch 1D-CNN  |  | Next.js App Router + Clerk auth   |
+|  - JSON validation        |  |  - realtime alarm banner / audio  |
+|  - per-device buffer      |  |  - device / staff / elder /       |
+|  - 100-sample window      |  |    response management            |
+|  - scaler + CPU inference |  +-----------------+-----------------+
+|  - result / log publish   |                    |
++---------------------------+                    | REST API / Prisma
+                                                 v
+                                   +-----------------------------+
+                                   | Next.js API Routes +        |
+                                   | Prisma / PostgreSQL         |
+                                   +-----------------------------+
 ```
 
 ### Sequence Diagram
 
 ```
-[IoT Device]        [FastAPI (AI)]       [Next.js API]       [Dashboard]
-     │                    │                    │                   │
-     ├──① センサー取得──►│                    │                   │
-     │  (過去3秒/JSON)    │                    │                   │
-     │                    ├──② メモリ上画像化  │                   │
-     │                    ├──③ CNN 推論実行    │                   │
-     │                    │                    │                   │
-     │                    ├──④ 結果転送(POST)─►│                   │
-     │                    │                    ├──⑤ 転倒判定?      │
-     │                    │                    ├──⑥ Alert Push────►│
-     │                    │                    │   (WebSocket)     │
-     │                    │                    │                   ├──⑦ 警告表示
-     │                    │                    │                   └──⑧ 警告音再生
+[ESP32 Device]      [MQTT Broker]       [FastAPI (AI)]        [Next.js API]        [Dashboard]
+     │                    │                    │                    │                    │
+     ├─ 50Hz sampling     │                    │                    │                    │
+     ├─ batch 100 pts ───►│                    │                    │                    │
+     │  fall/{id}/data    ├─ deliver ─────────►│                    │                    │
+     │                    │                    ├─ validate/buffer   │                    │
+     │                    │                    ├─ window + scaler   │                    │
+     │                    │                    ├─ CNN inference     │                    │
+     │                    │◄─ publish event ───┤                    │                    │
+     │                    │  fall/{id}/events  │                    │                    │
+     │                    ├─ WebSocket ───────────────────────────────────────────────►│
+     │                    │  (fall/+/events)   │                    │                    │
+     │                    │                    │                    ├─ credentials API ─┤
+     │                    │                    │                    ├─ save response ────┤
+     │                    │                    │                    │   (Prisma/DB)       │
+     │                    │                    │                    │                    ├─ Alarm banner/audio
 ```
 
 ---
 
 ## How Each Component Works
 
-### ① IoT Device → FastAPI (Sensor Data)
+### ① IoT Device → MQTT Broker
 
-The Raspberry Pi collects raw sensor values and sends them directly to the AI server — **no heavy processing on the device**.
+The ESP32-C3 reads raw sensor values and publishes them directly to the MQTT broker — **no heavy processing on the device**.
 
-- **Sensor:** MPU6050 — 3-axis accelerometer + gyroscope
-- **Data format:** 3 seconds of time-series data packed as a JSON array
-- **Protocol:** HTTP POST over Wi-Fi
-- **Endpoint:** 開発用は `http://localhost:8000`（health のみ）。本番用ポートと外部 API は未確定。
-- **Benefit:** No image generation on the device → dramatically lower CPU load, memory usage, and battery consumption
+- **Hardware:** Seeed Studio XIAO ESP32-C3 + MPU6050 (3-axis accelerometer + gyroscope)
+- **Sampling:** 50 Hz × 100 samples = 2-second batches
+- **Protocol:** MQTT over Wi-Fi
+- **Publish topic:** `fall/{DEVICE_ID}/data` (QoS 0, JSON)
+- **Status topic:** `fall/{DEVICE_ID}/status` (`online` / LWT `offline`, retained)
+- **Payload:** `device_id`, `ts`, `ts_ms`, `boot_ms`, `tz_offset_sec`, and `samples[]` (`t`, `ax`, `ay`, `az`, `gx`, `gy`, `gz`)
+- **Wi-Fi:** `WIFI_NETWORKS` in `config.h` can hold multiple `{SSID, password, broker host}` entries for different locations (e.g. school / home)
+- **Firmware:** PlatformIO (Arduino framework), see [ESP32 firmware README](main/iot/esp32/README.md)
 
-### ② FastAPI (Image Conversion + CNN Inference)
+### ② MQTT Broker (Mosquitto)
 
-FastAPI receives the raw numbers and uses Python's data ecosystem to convert them into an image for the CNN — all **in memory, no disk writes**.
+- **1883/TCP:** devices publish sensor data; the AI server subscribes to `fall/+/data`
+- **9001/WebSocket:** browsers subscribe to `fall/+/events`
+- Local development broker allows anonymous access, so it is bound to `127.0.0.1` by default. For a real device on a LAN, see the ESP32 README.
 
-- Parses the 3-second JSON array
-- Generates a grayscale line graph using **Matplotlib** (`io.BytesIO` buffer — no file saved to disk)
-- Reshapes to NumPy array → resizes to CNN input size (e.g. 64×64px, 1 channel)
-- Runs inference with the trained **PyTorch / Keras CNN model**
-- If fall probability exceeds threshold → `"status": "fallen"`
+### ③ AI Inference Server (FastAPI)
 
-### ③ FastAPI → Next.js API (Result Transfer)
+The AI server subscribes to sensor batches, validates them, and runs CPU inference with a 1D-CNN model — all **in memory**.
 
-After inference, FastAPI acts as a client and POSTs the result to the web application backend.
+- **Input:** JSON batches of 100 samples from `fall/+/data`
+- **Validation:** schema/size checks, UTC timestamp conversion, topic/device-code matching, continuity checks
+- **Device API (optional):** checks whether `DEVICE_ID` is registered and ACTIVE
+- **Windowing:** per-device 100-sample windows (step 50)
+- **Preprocessing:** scaler loaded from artifacts, transformed to NCL tensor
+- **Inference:** PyTorch 1D-CNN on CPU, threshold 0.5 → `"fall"` or `"normal"`
+- **Output:** `fall/{device_code}/events` (QoS 1, retain off)
 
-- **Protocol:** HTTP POST
-- **Endpoint:** `http://localhost:3000/api/alert`
-- **Payload:**
-
+```json
 {
-isfall : 0 or 1,
-battery_per : 30.0,
-device_name : testDev_1,
-status : active
+  "event_id": "uuid",
+  "device_code": "ESP32-001",
+  "result": "fall",
+  "detected_at": "2026-06-18T08:00:00.000Z",
+  "model_version": "cnn-v1",
+  "score": 0.93
 }
+```
 
-### ④ Next.js → Dashboard (Real-time Alert)
+- **HTTP health only:** `GET /health/live`, `GET /health/ready`, `GET /health/input` on port 8000. There is no sensor HTTP POST endpoint.
+- **Model artifacts:** `main/ai/artifacts/sisfall_model/best_1dcnn_pytorch.pth` and `scaler.pkl` (not tracked in Git) are required at startup.
 
-Next.js receives the alert and immediately broadcasts it to all connected browsers via **Socket.io WebSocket**.
+### ④ Web App (Next.js) → Dashboard
 
-- Emits `"emergency-alert"` event to all clients
-- Browser detects the event → plays alarm audio via the **Web Audio API**
-- Screen changes to a red flashing warning with a popup — instantly notifying nursing staff
+- **Auth:** Clerk (staff sign-in, invitations, webhooks)
+- **Data:** Prisma + PostgreSQL (`User`, `Elder`, `Device`, `DeviceAssignment`, `DeviceOperationLog`, `ResponseRecord`, `ServerLog`)
+- **Realtime receiving:** the browser fetches short-lived MQTT credentials from `/api/realtime/credentials` (staff-only) and connects directly to the broker over WebSocket (`fall/+/events`)
+- **Alarm:** on a `fall` event the dashboard shows a red alarm banner and plays a Web Audio alarm tone
+- **Management:** staff, elder, device assignment/replacement, and response record pages
+- **REST APIs:** `main/web/src/app/api/**` (validated with Zod, guarded by `requireStaff` / `requireRole`)
 
 ---
 
 ## 🛠️ Tech Stack
 
-| Layer | Technology
-
-| IoT Device | Raspberry Pi Zero 2W + MPU6050
-| AI Inference | FastAPI + PyTorch CNN + Matplotlib (in-memory)
-| Web Backend | Next.js API Routes + Socket.io
-| Web Frontend | Next.js (React) + Browser Audio API
-| Deployment | AWS EC2 — FastAPI + Next.js co-hosted on same instance
-| Task Management | GitHub Projects
-| Communication | Microsoft Teams
+| Layer | Technology |
+| --- | --- |
+| IoT Device | Seeed Studio XIAO ESP32-C3 + MPU6050 (PlatformIO / Arduino) |
+| Messaging | Eclipse Mosquitto (MQTT 3.1.1, MQTT over WebSocket) |
+| AI Inference | FastAPI + PyTorch 1D-CNN (CPU) + scikit-learn scaler |
+| Web App | Next.js 15 (App Router, React 19) + Clerk + Prisma + PostgreSQL |
+| Web Realtime | MQTT.js over WebSocket (`fall/+/events`) |
+| Container | Docker Compose (AI, Web, MQTT Broker, PostgreSQL) |
+| CI | GitHub Actions (Web lint/Biome/build, Prisma migration sync, Ruff, ESP32 firmware build) |
+| Task Management | GitHub Projects |
+| Communication | Microsoft Teams |
 
 ---
 
 ## 📁 Project Structure
 
 ```
-elderly-fall-prevention-system/
-├── ai/                        # Kyaw Htin Hein
-│   ├── data/                  # Dataset (UniMiB SHAR / SisFall)
-│   ├── notebooks/             # EDA and training notebooks
-│   ├── models/                # Saved .pt model files
-│   ├── server/
-│   │   └── main.py            # FastAPI inference server
-│   └── requirements.txt
-│
-├── iot/                       # Win Htut Oo
-│   ├── raspberry_pi/
-│   │   └── sender.py          # HTTP POST pipeline
-│   └── microbit/              # MicroPython sensor scripts
-│
-├── web/                       # Kyi Pyar Hlaing
-│   ├── app/
-│   │   ├── api/alert/         # Alert endpoint
-│   │   └── dashboard/         # Nurse dashboard UI
-│   ├── components/
-│   ├── public/                # Alarm audio files
-│   └── package.json
-│
-├── docs/
-│   ├── architecture.md
-│   └── final_report.pdf
-│
-└── README.md
+ccc_project_2026/
+├── main/
+│   ├── ai/                    # FastAPI inference server
+│   │   ├── app/               # core / integrations / processing / domain
+│   │   ├── artifacts/         # manifest and model compatibility fixtures
+│   │   ├── scripts/known_io/  # known_io generation scripts
+│   │   └── pyproject.toml, uv.lock
+│   ├── web/                   # Next.js 15 app (App Router)
+│   │   ├── prisma/            # schema, migrations, seed.ts
+│   │   └── src/
+│   │       ├── app/           # routes and API handlers
+│   │       ├── features/      # dashboard, device/elder/staff/response, realtime, alarm
+│   │       └── shared/        # UI, auth, env, prisma helpers
+│   ├── iot/
+│   │   ├── esp32/             # ESP32-C3 firmware (PlatformIO)
+│   │   └── mock-data/         # synthetic MQTT telemetry tools
+│   ├── broker/                # mosquitto.conf (dev)
+│   └── docs/                  # architecture.md, final_report.pdf
+├── docs/                      # design docs, templates, agent-coding guides
+├── .github/workflows/         # build / lint CI
+└── docker-compose.yml
 ```
 
 ---
@@ -180,70 +190,80 @@ elderly-fall-prevention-system/
 
 ### Prerequisites
 
-- Python 3.11+（AI Server）
-- Node.js 18+
-- Raspberry Pi Zero 2W + MPU6050
+- Python 3.11+ (AI Server)
+- Node.js 20+ / pnpm 9 (Web)
+- Docker + Docker Compose (recommended)
+- PlatformIO + XIAO ESP32-C3 + MPU6050 (for firmware)
 
 ### 1. Clone the repo
 
 ```bash
-git clone https://github.com/call-it-is/ccc_project_2026/
-cd elderly-fall-prevention-system
+git clone https://github.com/CCCproject2026/ccc_project_2026/
+cd ccc_project_2026
 ```
 
-### 2. AI Server
+### 2. Docker Compose (recommended)
 
-リポジトリ直下から Docker Compose で起動します（現在は外部接続なしの起動骨格）。
-
-```bash
-docker compose up -d --build ai-server
-```
-
-全体を `docker compose up -d --build` で起動する場合にも AI Server が含まれます。
-入口は `app.main:app` です。Compose は開発用に `8000:8000` を公開します。
-開発時は `http://localhost:8000` でアクセスできます。本番用ポートは未決定です。
-`/health/live` は起動後 200、`/health/ready` は実パイプライン未実装のため 503 を返します。
-Compose の healthcheck は live を使用します。
-ローカル起動・設定・各ファイルの役割は [AI Server README](main/ai/README.md) を参照してください。
-
-### 3. Web App
-
-ローカルで Next.js だけを起動する場合:
-
-```bash
-cd main/web
-pnpm install
-pnpm dev
-```
-
-#### Docker Compose（Web + MQTT Broker + DB）
-
-リポジトリ直下から、Web・MQTT Broker・AI Server・PostgreSQL をまとめて起動できます。
-初回だけ環境ファイルをテンプレートから作成し、Clerk の開発用キーなどを設定します。
+Copy the environment templates and set Clerk keys etc.:
 
 ```bash
 cp main/.env.db.example main/.env.db
 cp main/ai/.env.docker.example main/ai/.env.docker
 cp main/web/.env.docker.example main/web/.env.docker
-# main/web/.env.docker の Clerk キーと STAFF_TOKEN_SECRET を設定する
+# edit main/web/.env.docker: Clerk keys, STAFF_TOKEN_SECRET, DEVICE_API_TOKEN
+# edit main/.env.db if you change the DB user/password
+```
 
+Place the AI model artifacts (not tracked in Git):
+
+```bash
+# main/ai/artifacts/sisfall_model/best_1dcnn_pytorch.pth
+# main/ai/artifacts/sisfall_model/scaler.pkl
+```
+
+Start everything:
+
+```bash
 docker compose up -d --build
 ```
 
-`http://localhost:3000` を開きます。ブラウザは Broker の WebSocket (`ws://localhost:9001`) へ直接接続し、
-`fall/+/events` を購読します。
+- Web: `http://localhost:3000`
+- AI health: `http://localhost:8000/health/live` (`/health/ready`, `/health/input`)
+- MQTT: `127.0.0.1:1883` (devices/AI), `127.0.0.1:9001` (browser WebSocket)
+- PostgreSQL: `127.0.0.1:5433`
 
-`main/web/.env.docker.example` はローカル検証用の MQTT 設定を含みます。
-既存の `main/web/.env.docker` を使う場合は、同ファイルから MQTT 設定を追加してください。
-本番では `MQTT_BROWSER_ALLOW_INSECURE` を未設定または `false` にして、`wss://` と読み取り専用アカウントを設定します。
-詳細は [Web App README](main/web/README.md#docker-compose-local) を参照してください。
+On startup the `migrate` service applies Prisma migrations and runs the development seed automatically. The seed is idempotent and does not overwrite records edited from the UI, so restarting Compose does not lose your changes.
 
-### 4. Database / Prisma
+The bundled broker (`main/broker/mosquitto.conf`) allows anonymous access and is for local development only. Add authentication, ACLs, and TLS before exposing it. To connect a real ESP32 on the LAN:
 
-This project uses PostgreSQL with Prisma.
+```bash
+MQTT_BIND_ADDRESS=0.0.0.0 docker compose up -d mqtt-broker
+```
 
-For local development, Prisma Studio and Prisma CLI connect to Docker PostgreSQL through `localhost:5433`.
-Inside Docker Compose, the `web-app` container connects to the same database through the internal service name `db:5432`.
+Then set `MQTT_BROWSER_WS_URL` in `main/web/.env.docker` to a browser-reachable address. For production, use `wss://` and a read-only broker account (see [Web App README](main/web/README.md#docker-compose-local)).
+
+### 3. AI Server (local without Docker)
+
+```bash
+cd main/ai
+uv sync --locked
+uv run --locked --env-file .env.example uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
+```
+
+See [AI Server README](main/ai/README.md) for configuration, model compatibility (`known_io`), and the processing pipeline.
+
+### 4. Web App (local without Docker)
+
+```bash
+cd main/web
+pnpm install
+pnpm prisma:generate
+pnpm dev
+```
+
+### 5. Database / Prisma
+
+This project uses PostgreSQL with Prisma. For local development, Prisma Studio and Prisma CLI connect to Docker PostgreSQL through `localhost:5433`. Inside Docker Compose, the `web-app` container connects through `db:5432`.
 
 ```bash
 docker compose up -d db
@@ -255,139 +275,43 @@ pnpm prisma:erd
 pnpm prisma:studio
 ```
 
-Prisma Studio is for browsing and editing records. `pnpm prisma:generate` updates Prisma Client, and `pnpm prisma:erd` updates the schema diagram at `main/web/prisma/ERD.svg`.
+`pnpm prisma:generate` updates Prisma Client, and `pnpm prisma:erd` updates the schema diagram at `main/web/prisma/ERD.md`.
 
-### 5. IoT Device
+### 6. IoT Device (ESP32-C3)
 
 ```bash
-cd iot/raspberry_pi
-python sender.py
+cd main/iot/esp32
+cp src/config.example.h src/config.h
+# edit config.h: WIFI_NETWORKS / DEVICE_ID
+pio run
+pio run -t upload
+pio device monitor
 ```
+
+`DEVICE_ID` must match an ACTIVE device code registered in the Web device management (seed includes `ESP32-001`). For sending mock telemetry without hardware, see [mock-data README](main/iot/mock-data/README.md).
 
 ---
 
 ## Why This Architecture?
 
-| Component | Benefit
-
-| **IoT Device** | No heavy libraries needed on device → lower CPU, memory, battery usage
-| **Network** | Only lightweight JSON sent over Wi-Fi → minimal bandwidth
-| **FastAPI** | Direct data reception → no Next.js relay overhead; full Python data ecosystem available
-
-> **Key optimization:** FastAPI and Next.js are hosted on the **same AWS EC2 instance**. This means the ② AI → Next.js communication happens over `localhost` (loopback), reducing latency from hundreds of milliseconds to under 1ms. Total network hops = effectively **one** (IoT → EC2).
-
----
+| Component | Benefit |
+| --- | --- |
+| **IoT Device** | No heavy libraries on device → lower CPU, memory, and battery usage |
+| **MQTT Broker** | Decouples devices, AI server, and browser; supports reconnect/LWT and multiple subscribers |
+| **FastAPI AI Server** | In-memory validation/windowing/inference → no disk writes, single worker avoids duplicate subscriptions |
+| **Browser MQTT over WebSocket** | Real-time push to the nurse dashboard without routing every alert through the Next.js server |
+| **Docker Compose** | One command starts Web, AI, MQTT Broker, and PostgreSQL with reproducible pins |
 
 ## Branch Strategy
 
 ```
-main          ← stable, production-ready (PR + 1 review required)
-dev           ← integration branch
-feature/web   ← Kyi Pyar Hlaing
-feature/ai    ← Kyaw Htin Hein
-feature/iot   ← Win Htut Oo
+main              ← stable, production-ready (PR + review required)
+feature/<task>    ← one branch per task / issue
 ```
 
-> ⚠️ Never push directly to `main`. Always open a Pull Request.
+- Never push directly to `main`. Always open a Pull Request.
+- CI runs on every PR: Web ESLint/Biome/Next build, Prisma schema↔migration sync, Python Ruff check/format, and ESP32 PlatformIO build.
 
 ## 📄 License
 
 Graduation project — Kyi Pyar Hlaing, Kyaw Htin Hein, Win Htut Oo. All rights reserved.
-
----
-
-## Scaffold Update (2026-05-28)
-
-Feature-based baseline tree was created under `elderly-fall-prevention-system/` with:
-
-- `ai/features/inference/` for FastAPI inference encapsulation
-- `iot/raspberry_pi` and `iot/microbit` device scripts
-- `web/src/app` kept routing-thin and implementation colocation under `web/src/features/*`
-- `web/prisma/schema.prisma` initialized for PostgreSQL datasource
-
----
-
-## Development Update (2026-06-04)
-
-Updated `.gitignore` so local/private/generated files are not pushed to GitHub:
-
-- `.env`, `.env.*`, `main/web/.env`, `main/web/.env.*`
-- `node_modules/`, `main/web/node_modules/`, `.pnpm-store/`
-- Next.js build/cache output such as `main/web/.next/`
-- Python cache and virtual environment folders
-- Jupyter checkpoints
-- AI datasets and model artifacts such as `main/ai/data/`, `main/ai/models/`, `*.pt`, `*.pth`, `*.onnx`
-- local DB files, editor files, `.DS_Store`, `.codex/`, `.agents/`
-
-The already-tracked `main/web/.next/` files were removed from Git tracking with `git rm --cached`, while keeping local files on disk.
-
-### Web Package Manager
-
-Confirmed that the Web app uses pnpm:
-
-- `main/web/package.json` has `packageManager: "pnpm@9.15.0"`
-- `main/web/pnpm-lock.yaml` is the only package lockfile
-- `main/web/Dockerfile` uses `pnpm install` and `pnpm dev`
-
-### Prisma / PostgreSQL Setup
-
-Configured Prisma and PostgreSQL for both local development and Docker:
-
-- `main/web/prisma/schema.prisma` now reads `DATABASE_URL` through `env("DATABASE_URL")`
-- `main/web/prisma.config.ts` loads `main/web/.env` explicitly and defines the seed command
-- `main/web/package.json` includes Prisma scripts:
-  - `pnpm prisma:push`
-  - `pnpm prisma:generate`
-  - `pnpm prisma:erd`
-  - `pnpm prisma:seed`
-  - `pnpm prisma:studio`
-  - `pnpm prisma:validate`
-- `docker-compose.yml` includes PostgreSQL service `db`
-- Docker PostgreSQL is exposed to the host on `localhost:5433`
-- Docker containers use the internal URL `db:5432`
-
-Reason for using `localhost:5433`: on the local machine, port `5432` may already be used by another PostgreSQL instance. Prisma Studio was failing because it was connecting to the wrong database. Moving the Docker PostgreSQL host port to `5433` avoids that conflict.
-
-### Current Database Models
-
-The current Prisma schema contains:
-
-- `User`: staff users such as nurses and caregivers
-- `Elderly`: monitored elderly residents
-- `Device`: IoT wearable devices linked 1:1 with elderly residents
-- `AlertHistory`: fall and false-alarm history, including resolved/unresolved status
-
-### Seed Data
-
-Implemented `main/web/prisma/seed.ts` with development data suitable for the current schema:
-
-- 2 users: one admin nurse and one caregiver
-- 4 elderly residents
-- 4 devices:
-  - active devices
-  - one maintenance device
-  - one inactive unassigned device
-- 3 alert histories:
-  - one unresolved fall alert
-  - one resolved fall alert
-  - one resolved false alarm
-
-Seed was verified with:
-
-```bash
-cd main/web
-pnpm prisma:seed
-```
-
-Verification result:
-
-```text
-User: 2
-Elderly: 4
-Device: 4
-AlertHistory: 3
-Device.findMany: OK
-```
-
-
-      

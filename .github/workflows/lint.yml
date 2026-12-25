@@ -2,11 +2,13 @@ name: Lint All
 
 on:
   push:
+    branches: [main]
   pull_request:
 
-# 同じブランチへの連続 push で同じチェックが重複して走らないようにする
+# 同じブランチ・PRへの連続 push で同じチェックが重複して走らないようにする
+# （push は main のみ。feature ブランチは PR のイベントだけで 1 回動く）
 concurrency:
-  group: lint-${{ github.ref }}
+  group: lint-${{ github.head_ref || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -18,7 +20,7 @@ jobs:
     # schema と migration のずれの確認（prisma migrate diff）に、シャドー DB として本物の Postgres が必要
     services:
       postgres:
-        image: postgres:16
+        image: postgres:15
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -42,6 +44,7 @@ jobs:
           cache-dependency-path: main/web/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm run lint
+      - run: pnpm run biome:check
       # Prisma の schema と migration に矛盾がないことを確認する
       - name: Validate Prisma schema
         run: pnpm run prisma:validate
@@ -60,8 +63,31 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install Ruff
-        run: pip install ruff
+        # 新しい Ruff のリリースで CI が突然落ちないよう固定する
+        run: pip install ruff==0.17.8
       - name: Run Ruff
         run: ruff check main/ai main/iot
       - name: Check Python formatting
         run: ruff format --check main/ai main/iot
+
+  build-firmware:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: main/iot/esp32
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: platformio-${{ runner.os }}-${{ hashFiles('main/iot/esp32/platformio.ini') }}
+      - name: Install PlatformIO
+        run: pip install platformio==6.2.0
+      - name: Prepare config.h from example
+        run: cp src/config.example.h src/config.h
+      - name: Build ESP32 firmware
+        run: pio run

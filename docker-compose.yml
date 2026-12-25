@@ -38,6 +38,18 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     restart: "no" # 開発中は手動再起動しやすいよう再起動しない
 
   # 起動時にスキーマを最新化し、開発用シードも適用する一度きりのサービス（Exited (0) で正常終了）

@@ -19,6 +19,7 @@ main/web/prisma/.env.*
 *.crt
 *.p12
 *.pfx
+*.secret
 
 # Dependencies
 node_modules/
