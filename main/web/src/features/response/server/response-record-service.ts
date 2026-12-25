@@ -43,12 +43,14 @@ export async function createResponseRecord(
 			error instanceof Prisma.PrismaClientKnownRequestError &&
 			error.code === "P2002" &&
 			Array.isArray(error.meta?.target) &&
-			error.meta.target.includes("fallEventKey")
+			error.meta.target.includes("fallEventKey") &&
+			input.fallEventKey !== undefined
 		) {
 			throw new ApiError(
 				409,
 				"DUPLICATE",
 				"このアラートの対応記録はすでに保存されています",
+				{ fallEventKey: input.fallEventKey },
 			);
 		}
 		throw error;

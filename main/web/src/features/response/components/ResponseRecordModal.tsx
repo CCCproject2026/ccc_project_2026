@@ -22,6 +22,7 @@ import {
 /** 入力途中の内容 */
 export type ResponseDraft = {
 	elderId: string;
+	elderQuery: string;
 	content: string;
 	// "yes" = 実際の転倒、"no" = 誤検知、"" = まだ選んでいない
 	actualFall: "" | "yes" | "no";
@@ -40,7 +41,7 @@ export function ResponseRecordModal({
 	draft: ResponseDraft | undefined;
 	onDraftChange: (alertId: string, draft: ResponseDraft) => void;
 	onClose: () => void;
-	onSaved: (alertId: string) => void;
+	onSaved: (alertId: string, outcome: "saved" | "already_saved") => void;
 }) {
 	const formId = useId();
 	const contentId = useId();
@@ -52,6 +53,7 @@ export function ResponseRecordModal({
 		() =>
 			draft ?? {
 				elderId: alert.elder?.id ?? "",
+				elderQuery: "",
 				content: "",
 				actualFall: "",
 				pickElder: false,
@@ -67,7 +69,7 @@ export function ResponseRecordModal({
 		onDraftChange(alert.alertId, next);
 	}
 
-	const showPicker = alert.elder === null || values.pickElder;
+	const showPicker = !alert.elder || values.pickElder;
 
 	async function handleSubmit(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
@@ -79,7 +81,10 @@ export function ResponseRecordModal({
 			return;
 		}
 		const parsed = responseRecordCreateSchema.safeParse({
-			elderId: values.elderId,
+			// 検索結果から消えた選択や読み込み中の古い選択を送らない
+			elderId: showPicker
+				? new FormData(event.currentTarget).get("elderId")
+				: values.elderId,
 			content: values.content,
 			isActualFall:
 				values.actualFall === "yes"
@@ -103,8 +108,8 @@ export function ResponseRecordModal({
 
 		setIsSubmitting(true);
 		try {
-			await postResponseRecord(parsed.data);
-			onSaved(alert.alertId);
+			const outcome = await postResponseRecord(parsed.data);
+			onSaved(alert.alertId, outcome);
 		} catch (e) {
 			// 入力内容は消さずに残す
 			if (e instanceof ResponseRecordApiError && e.status === 404) {
@@ -142,8 +147,10 @@ export function ResponseRecordModal({
 					searchId={elderSearchId}
 					selectId={elderSelectId}
 					value={values.elderId}
+					query={values.elderQuery}
+					onQueryChange={(elderQuery) => update({ elderQuery, elderId: "" })}
 					onChange={(elderId) => update({ elderId })}
-					unassigned={alert.elder === null}
+					elder={alert.elder}
 				/>
 			) : (
 				<p className="text-sm">
@@ -213,15 +220,18 @@ function ElderPicker({
 	selectId,
 	value,
 	onChange,
-	unassigned,
+	query,
+	onQueryChange,
+	elder,
 }: {
 	searchId: string;
 	selectId: string;
 	value: string;
 	onChange: (elderId: string) => void;
-	unassigned: boolean;
+	query: string;
+	onQueryChange: (query: string) => void;
+	elder: UnhandledAlert["elder"];
 }) {
-	const [query, setQuery] = useState("");
 	const debouncedQuery = useDebouncedValue(query.trim());
 	const elders = useQuery({
 		queryKey: ["response-record-elders", debouncedQuery],
@@ -235,9 +245,12 @@ function ElderPicker({
 
 	return (
 		<div className="space-y-2">
-			{unassigned && (
+			{!elder && (
 				<p className="text-sm font-semibold text-yellow-800">
-					未割当の機器です。現場で確認した高齢者を選んでください
+					{elder === undefined
+						? "割当情報を取得できませんでした。"
+						: "未割当の機器です。"}
+					現場で確認した高齢者を選んでください
 				</p>
 			)}
 			<FormField label="名前・部屋番号で検索" htmlFor={searchId}>
@@ -245,7 +258,7 @@ function ElderPicker({
 					id={searchId}
 					type="search"
 					value={query}
-					onChange={(e) => setQuery(e.target.value)}
+					onChange={(e) => onQueryChange(e.target.value)}
 					// 検索欄で Enter を押しても、記録を保存しない
 					onKeyDown={(e) => {
 						if (e.key === "Enter") e.preventDefault();
@@ -256,6 +269,8 @@ function ElderPicker({
 			<FormField label="対象の高齢者" htmlFor={selectId} required>
 				<select
 					id={selectId}
+					name="elderId"
+					disabled={query.trim() !== debouncedQuery || elders.isLoading}
 					value={value}
 					onChange={(e) => onChange(e.target.value)}
 					className="w-full rounded-lg border border-gray-300 p-2 text-sm"

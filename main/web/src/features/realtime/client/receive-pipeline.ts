@@ -130,7 +130,10 @@ export function receiveEvent(
 	}
 
 	// R6: detected_at の時点で有効な割当を探す。見つからなくても fall は捨てない
-	const elder = findElder(directory ?? [], event.deviceCode, event.detectedAt);
+	const elder =
+		directory === undefined
+			? undefined
+			: findElder(directory, event.deviceCode, event.detectedAt);
 
 	// R7: 同じ機器・同じ利用者の「未対応」アラートがあれば、件数と検知時刻をまとめる。
 	// 対応開始後に届いた fall は、別のアラートにする（Web基本設計「アラートと対応操作」）。
@@ -144,6 +147,7 @@ export function receiveEvent(
 					(alert) =>
 						alert.deviceCode === event.deviceCode &&
 						alert.status === "unhandled" &&
+						alert.elder !== undefined &&
 						(alert.elder?.id ?? null) === (elder?.id ?? null),
 				);
 	if (index !== -1) {

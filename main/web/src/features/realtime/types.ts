@@ -16,7 +16,7 @@ export type FallEvent = {
 export type UnhandledAlert = {
 	alertId: string; // 最初の fall の dedupeKey
 	deviceCode: string;
-	elder: { id: string; name: string; room: string } | null; // null = 未割当
+	elder: { id: string; name: string; room: string } | null | undefined; // null = 未割当、undefined = 照会失敗
 	firstDetectedAt: Date;
 	lastDetectedAt: Date;
 	fallCount: number;
