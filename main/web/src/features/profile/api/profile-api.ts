@@ -36,7 +36,23 @@ export async function updateProfile(
 	}
 
 	if (response.ok) {
-		return { ok: true, profile: (json as { profile: ProfileInfo }).profile };
+		if (
+			json !== null &&
+			typeof json === "object" &&
+			"profile" in json &&
+			json.profile !== null &&
+			typeof json.profile === "object" &&
+			"updatedAt" in json.profile &&
+			typeof json.profile.updatedAt === "string"
+		) {
+			return { ok: true, profile: json.profile as ProfileInfo };
+		}
+		return {
+			ok: false,
+			status: response.status,
+			message:
+				"保存結果を確認できませんでした。画面を更新して内容を確認してください",
+		};
 	}
 
 	// エラーの本文が { code, message } の形なら、その message を使う

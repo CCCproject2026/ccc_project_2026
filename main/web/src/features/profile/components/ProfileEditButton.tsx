@@ -34,9 +34,14 @@ export function ProfileEditButton({ profile }: { profile: ProfileInfo }) {
 			return;
 		}
 
+		if (result.status === 401) {
+			router.replace("/login");
+			return;
+		}
+
 		// 無効化されたなど、もう利用できないアカウント → 案内ページへ
 		if (result.status === 403) {
-			router.push("/account-status");
+			router.replace("/account-status");
 			return;
 		}
 

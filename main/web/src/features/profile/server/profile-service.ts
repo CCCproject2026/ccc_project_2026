@@ -46,8 +46,8 @@ export async function updateMyProfile(
 	input: ProfileUpdateInput,
 ): Promise<ProfileInfo> {
 	// 本人の行で、ACTIVE のときだけ更新する
-	// （update ではなく updateMany を使うのは、id 以外の条件 status も付けるため）
-	const result = await prisma.user.updateMany({
+	// 更新と同時にその行を取得し、別の更新後の値を返さないようにする
+	const [user] = await prisma.user.updateManyAndReturn({
 		where: { id: userId, status: "ACTIVE" },
 		data: {
 			lastName: input.lastName,
@@ -59,13 +59,7 @@ export async function updateMyProfile(
 	});
 
 	// 0件 = 行がない、または直前に無効化された
-	if (result.count === 0) {
-		throw new ApiError(403, "FORBIDDEN", "このアカウントは利用できません");
-	}
-
-	// 更新後の値を読み直して返す
-	const user = await prisma.user.findUnique({ where: { id: userId } });
-	if (user === null) {
+	if (user === undefined) {
 		throw new ApiError(403, "FORBIDDEN", "このアカウントは利用できません");
 	}
 
