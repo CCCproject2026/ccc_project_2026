@@ -58,7 +58,10 @@ type PendingAction =
 	| { kind: "deactivate"; device: DeviceDetail }
 	| { kind: "activate"; device: DeviceDetail };
 
-type Picker = "assign" | "transfer" | "replace" | null;
+type Picker =
+	| { kind: "assign" }
+	| { kind: "transfer" | "replace"; assignmentId: string }
+	| null;
 
 // 取り直した詳細が、ボタンを押したときの前提と違ったときに出すメッセージ
 const STALE_MESSAGE =
@@ -126,7 +129,11 @@ export function DeviceActions({
 
 	const prepareTransfer = (elder: ElderSummary) =>
 		prepare(async (fresh) => {
-			if (fresh.currentAssignment === null) {
+			if (
+				picker?.kind !== "transfer" ||
+				fresh.currentAssignment === null ||
+				fresh.currentAssignment.id !== picker.assignmentId
+			) {
 				return null;
 			}
 			return {
@@ -139,7 +146,11 @@ export function DeviceActions({
 
 	const prepareReplace = (spare: DeviceListItem) =>
 		prepare(async (fresh) => {
-			if (fresh.currentAssignment === null) {
+			if (
+				picker?.kind !== "replace" ||
+				fresh.currentAssignment === null ||
+				fresh.currentAssignment.id !== picker.assignmentId
+			) {
 				return null;
 			}
 			// 新しいデバイスも取り直す（選んだ後に他のスタッフが割り当てたかもしれない）
@@ -160,7 +171,10 @@ export function DeviceActions({
 
 	const prepareUnassign = () =>
 		prepare(async (fresh) => {
-			if (fresh.currentAssignment === null) {
+			if (
+				fresh.currentAssignment === null ||
+				fresh.currentAssignment.id !== device.currentAssignment?.id
+			) {
 				return null;
 			}
 			return {
@@ -248,7 +262,8 @@ export function DeviceActions({
 		return `${deviceLabel} の利用を再開しました。`;
 	};
 
-	const assigned = device.currentAssignment !== null;
+	const assignment = device.currentAssignment;
+	const assigned = assignment !== null;
 	const active = device.status === "ACTIVE";
 
 	return (
@@ -260,7 +275,7 @@ export function DeviceActions({
 				{active && !assigned && (
 					<ActionButton
 						icon={<Link2 className="w-4 h-4" />}
-						onClick={() => setPicker("assign")}
+						onClick={() => setPicker({ kind: "assign" })}
 						disabled={preparing}
 						primary
 					>
@@ -271,14 +286,18 @@ export function DeviceActions({
 					<>
 						<ActionButton
 							icon={<ArrowRightLeft className="w-4 h-4" />}
-							onClick={() => setPicker("transfer")}
+							onClick={() =>
+								setPicker({ kind: "transfer", assignmentId: assignment.id })
+							}
 							disabled={preparing}
 						>
 							付け替え
 						</ActionButton>
 						<ActionButton
 							icon={<Wrench className="w-4 h-4" />}
-							onClick={() => setPicker("replace")}
+							onClick={() =>
+								setPicker({ kind: "replace", assignmentId: assignment.id })
+							}
 							disabled={preparing}
 						>
 							故障交換
@@ -320,12 +339,14 @@ export function DeviceActions({
 			)}
 
 			<ElderPickerDialog
-				open={picker === "assign" || picker === "transfer"}
-				title={picker === "transfer" ? "付け替え先を選ぶ" : "割当先を選ぶ"}
+				open={picker?.kind === "assign" || picker?.kind === "transfer"}
+				title={
+					picker?.kind === "transfer" ? "付け替え先を選ぶ" : "割当先を選ぶ"
+				}
 				busy={preparing}
 				onClose={() => setPicker(null)}
 				onNext={(elder) => {
-					if (picker === "transfer") {
+					if (picker?.kind === "transfer") {
 						prepareTransfer(elder);
 					} else {
 						prepareAssign(elder);
@@ -333,7 +354,7 @@ export function DeviceActions({
 				}}
 			/>
 			<SparePickerDialog
-				open={picker === "replace"}
+				open={picker?.kind === "replace"}
 				busy={preparing}
 				onClose={() => setPicker(null)}
 				onNext={prepareReplace}

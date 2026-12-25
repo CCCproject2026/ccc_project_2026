@@ -39,22 +39,28 @@ function ElderPickerContent({
 	onNext,
 }: ElderPickerDialogProps) {
 	const [searchText, setSearchText] = useState("");
-	const [selected, setSelected] = useState<ElderSummary | null>(null);
+	const [selectedId, setSelectedId] = useState<string | null>(null);
 	const q = useDebouncedValue(searchText.trim(), SEARCH_DELAY_MS);
 
 	const query = useAssignableElders(q, true);
 	const elders = mergeCandidatePages(query.data?.pages);
+	const loading = query.isPending || searchText.trim() !== q;
+	const selected =
+		loading || query.isError
+			? null
+			: (elders.find((elder) => elder.id === selectedId) ?? null);
 	const total = query.data?.pages[query.data.pages.length - 1]?.total ?? 0;
 
 	return (
 		<Modal
 			open
+			closeDisabled={busy}
 			onClose={onClose}
 			title={title}
 			maxWidthClass="max-w-[520px]"
 			footer={
 				<PickerFooter
-					canNext={selected !== null}
+					canNext={selected !== null && !query.isFetching}
 					busy={busy}
 					onClose={onClose}
 					onNext={() => {
@@ -76,7 +82,7 @@ function ElderPickerContent({
 				onSearchTextChange={(text) => {
 					setSearchText(text);
 					// 検索を変えたら、表示されなくなる候補の選択を外す
-					setSelected(null);
+					setSelectedId(null);
 				}}
 				candidates={elders.map((elder) => ({
 					id: elder.id,
@@ -84,11 +90,9 @@ function ElderPickerContent({
 				}))}
 				total={total}
 				selectedId={selected?.id ?? null}
-				onSelect={(id) => {
-					setSelected(elders.find((elder) => elder.id === id) ?? null);
-				}}
+				onSelect={setSelectedId}
 				emptyMessage="割り当てられる入所者がいません。"
-				isLoading={query.isPending}
+				isLoading={loading}
 				isError={query.isError}
 				onRetry={() => query.refetch()}
 				hasNextPage={query.hasNextPage}
@@ -117,22 +121,28 @@ export function SparePickerDialog(props: SparePickerDialogProps) {
 
 function SparePickerContent({ busy, onClose, onNext }: SparePickerDialogProps) {
 	const [searchText, setSearchText] = useState("");
-	const [selected, setSelected] = useState<DeviceListItem | null>(null);
+	const [selectedId, setSelectedId] = useState<string | null>(null);
 	const q = useDebouncedValue(searchText.trim(), SEARCH_DELAY_MS);
 
 	const query = useSpareDevices(q, true);
 	const devices = mergeCandidatePages(query.data?.pages);
+	const loading = query.isPending || searchText.trim() !== q;
+	const selected =
+		loading || query.isError
+			? null
+			: (devices.find((device) => device.id === selectedId) ?? null);
 	const total = query.data?.pages[query.data.pages.length - 1]?.total ?? 0;
 
 	return (
 		<Modal
 			open
+			closeDisabled={busy}
 			onClose={onClose}
 			title="交換先の予備デバイスを選ぶ"
 			maxWidthClass="max-w-[520px]"
 			footer={
 				<PickerFooter
-					canNext={selected !== null}
+					canNext={selected !== null && !query.isFetching}
 					busy={busy}
 					onClose={onClose}
 					onNext={() => {
@@ -153,7 +163,7 @@ function SparePickerContent({ busy, onClose, onNext }: SparePickerDialogProps) {
 				searchText={searchText}
 				onSearchTextChange={(text) => {
 					setSearchText(text);
-					setSelected(null);
+					setSelectedId(null);
 				}}
 				candidates={devices.map((device) => ({
 					id: device.id,
@@ -161,11 +171,9 @@ function SparePickerContent({ busy, onClose, onNext }: SparePickerDialogProps) {
 				}))}
 				total={total}
 				selectedId={selected?.id ?? null}
-				onSelect={(id) => {
-					setSelected(devices.find((device) => device.id === id) ?? null);
-				}}
+				onSelect={setSelectedId}
 				emptyMessage="使える予備デバイスがありません。"
-				isLoading={query.isPending}
+				isLoading={loading}
 				isError={query.isError}
 				onRetry={() => query.refetch()}
 				hasNextPage={query.hasNextPage}
