@@ -123,7 +123,9 @@ export function ElderTable({
 							<td className="py-4 px-6">{elder.roomNumber}</td>
 							<td className="py-4 px-6">
 								{elder.dateOfBirth
-									? new Date(elder.dateOfBirth).toLocaleDateString("ja-JP")
+									? new Date(elder.dateOfBirth).toLocaleDateString("ja-JP", {
+											timeZone: "UTC",
+										})
 									: "—"}
 							</td>
 							<td className="py-4 px-6">{elder.gender}</td>

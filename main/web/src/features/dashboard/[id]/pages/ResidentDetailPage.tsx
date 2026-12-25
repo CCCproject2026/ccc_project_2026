@@ -14,7 +14,13 @@ import {
 	formatSlashDateTime,
 } from "@/shared/lib/date";
 
-export async function ResidentDetailPage({ id }: { id: string }) {
+export async function ResidentDetailPage({
+	id,
+	page,
+}: {
+	id: string;
+	page: number;
+}) {
 	const resident = await getDashboardResident(id);
 	if (!resident) notFound();
 	const activity = await getResidentActivity(resident.id);
@@ -44,7 +50,7 @@ export async function ResidentDetailPage({ id }: { id: string }) {
 		<div className="flex flex-col gap-6">
 			<div>
 				<Link
-					href="/dashboard"
+					href={page > 1 ? `/dashboard?page=${page}` : "/dashboard"}
 					className="inline-flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 transition-colors"
 				>
 					<ArrowLeft aria-hidden="true" className="w-4 h-4" />

@@ -113,9 +113,8 @@ function useRefreshAfterMutation() {
 	return (changesAssignment: boolean) => {
 		queryClient.invalidateQueries({ queryKey: deviceKeys.all });
 		if (changesAssignment) {
-			// 高齢者一覧の「割当中のデバイス」と、ダッシュボードの表示も変わる
+			// 高齢者一覧の「割当中のデバイス」も変わる
 			queryClient.invalidateQueries({ queryKey: ["elders"] });
-			queryClient.invalidateQueries({ queryKey: ["dashboard"] });
 		}
 	};
 }
