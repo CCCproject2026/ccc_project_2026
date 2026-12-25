@@ -335,6 +335,7 @@ class MqttLogForwarder(logging.Handler):
                 self._queue.get_nowait()
             except Empty:
                 break
+            self._queue.task_done()
             self._count("dropped")
         super().close()
 
@@ -366,6 +367,8 @@ class MqttLogForwarder(logging.Handler):
                 # 転送失敗をさらにログ転送しない。stdoutへ理由コードだけ残す。
                 self._count("failed")
                 logger.warning("LOG_FORWARD_FAILED reason=exception")
+            finally:
+                self._queue.task_done()
 
 
 def install_log_forwarder(forwarder: MqttLogForwarder) -> None:

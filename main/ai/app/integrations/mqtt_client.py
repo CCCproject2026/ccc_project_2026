@@ -211,6 +211,10 @@ class MqttConnection:
         def close_network():
             try:
                 self.client.disconnect()
+            except Exception as error:
+                errors.append(type(error).__name__)
+            try:
+                # disconnect失敗時もネットワークスレッドを停止する。
                 # Pahoのloop_stopにはtimeout引数がない。呼出しを分離して上限を守る。
                 self.client.loop_stop()
             except Exception as error:

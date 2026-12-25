@@ -2,6 +2,7 @@
 
 import logging
 from collections.abc import Callable
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from queue import Empty
 from threading import Event, Thread
@@ -141,10 +142,40 @@ class InputPipeline:
         worker_stopped = not self.worker.is_alive()
         if not worker_stopped:
             logger.error("SENSOR_WORKER_STOP_TIMEOUT")
-        # Worker停止後は、このスレッドだけが送達状態を更新する。
-        while self.delivery.pending_count() and monotonic() < deadline - 2 * reserve:
+        undelivered_count = None
+        try:
+            # 逆順に登録し、ACK確認やログ転送の終了に失敗してもMQTTを停止する。
+            with ExitStack() as cleanup:
+                cleanup.callback(
+                    lambda: self.connection.stop(
+                        timeout=max(0.0, deadline - monotonic())
+                    )
+                )
+                if before_disconnect is not None:
+                    cleanup.callback(
+                        lambda: before_disconnect(
+                            max(0.0, deadline - monotonic() - reserve)
+                        )
+                    )
+                undelivered_count = self._finish_deliveries(deadline - 2 * reserve)
+        finally:
+            with self.connection.state_lock:
+                self._discard_queue(reason="shutdown")
+            logger.info(
+                "SERVER_STOPPED",
+                extra=_fields(
+                    count=undelivered_count,
+                    state="worker_stopped" if worker_stopped else "worker_timeout",
+                ),
+            )
+        if not worker_stopped:
+            raise RuntimeError("sensor input worker did not stop")
+
+    def _finish_deliveries(self, deadline: float) -> int:
+        while self.delivery.pending_count() and monotonic() < deadline:
             self._poll_deliveries()
-            sleep(0.05)
+            if self.delivery.pending_count():
+                sleep(min(0.05, max(0.0, deadline - monotonic())))
         self._poll_deliveries()
         undelivered = self.delivery.abandon(now_monotonic=monotonic())
         if undelivered:
@@ -152,22 +183,7 @@ class InputPipeline:
                 "RESULT_UNDELIVERED_AT_SHUTDOWN",
                 extra=_fields(count=len(undelivered)),
             )
-        if before_disconnect is not None:
-            before_disconnect(max(0.0, deadline - monotonic() - reserve))
-        try:
-            self.connection.stop(timeout=max(0.0, deadline - monotonic()))
-        finally:
-            with self.connection.state_lock:
-                self._discard_queue(reason="shutdown")
-            logger.info(
-                "SERVER_STOPPED",
-                extra=_fields(
-                    count=len(undelivered),
-                    state="worker_stopped" if worker_stopped else "worker_timeout",
-                ),
-            )
-        if not worker_stopped:
-            raise RuntimeError("sensor input worker did not stop")
+        return len(undelivered)
 
     def progress_age(self, now_monotonic: float) -> float:
         """Workerが最後に進んでからの秒数。監視スレッド・HTTPから読む。"""
